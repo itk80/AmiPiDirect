@@ -1,0 +1,10 @@
+/build/
+/private/
+/sources/
+.venv/
+*.img
+*.iso
+*.lha
+*.rom
+__pycache__/
+.DS_Store

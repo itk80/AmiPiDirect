@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include <stdint.h>
+#define IO(a) (*(volatile uint32_t*)(uintptr_t)(a))
+#define BAR1 0x10000000ull
+#define DMA1 0ull
+#define BAR_BYTES1 0x4000
+#define fence() asm volatile("dsb sy":::"memory")
+static uint64_t counter(void){uint64_t t;asm volatile("mrs %0,cntpct_el0":"=r"(t));return t;}
+static uint64_t bcm2712_cntfrq(void){uint64_t t;asm volatile("mrs %0,cntfrq_el0":"=r"(t));return t;}
+static void report(const char *s){while(*s)IO(0x9000000)=*s++;IO(0x9000000)=10;}
+#define N2_WRITE 1
+#define N2_VIRT 1
+#include "read.inc"
+#ifdef N3
+#include "virt3.inc"
+#endif
+asm(".section .text.boot,\"ax\"\n.global _start\n_start: mov x0,#0x44000000\nmov sp,x0\nb test1\n.text");
+void test1(void){
+    uintptr_t ep=0x3f008000;
+    IO(ep+16)=BAR1;IO(ep+20)=0;
+    *(volatile uint16_t*)(ep+4)=6;
+
+#ifdef N3
+    report(probe1()&&trial3()?"N3 PASS":"N3 FAIL");
+#else
+    report(probe1()?"N1 PASS":"N1 FAIL");
+#endif
+    register long x0 asm("x0")=0x18,x1 asm("x1");
+    uint64_t exit_arg[]={0x20026,0};
+    x1=(long)exit_arg;
+    asm volatile("hlt #0xf000"::"r"(x0),"r"(x1):"memory");
+    for(;;){}
+}

@@ -1,0 +1,26 @@
+AmiPi Direct
+Source and releases at https://github.com/itk80/AmiPiDirect
+Use the matching version tag for the source of each binary release.
+
+Project code uses MPL-2.0 unless marked otherwise. See LICENSE. The image
+builder derives from AmiPi603. The SD device includes SCSI READ(6) and
+WRITE(6) work by dcutugno, AmiPi603 PR #9.
+
+Parts derive from Michal Schulz's Emu68 and contributors, including the
+BCM2712 port. See licenses/Emu68-AUTHORS, individual source headers and
+https://github.com/michalsc/Emu68. See licenses/AROS-APL-1.1.txt for AROS
+components. PiStorm PS32 FPGA firmware is covered by licenses/PiStorm-MIT.txt.
+https://github.com/captain-amygdala/pistorm
+
+See licenses/qpu_notice.txt for Mesa and Random06457 credits. Drivers/GL/os4/libtess
+contains SGI GLU tessellation code with its own license notices. The ARM graphics
+host includes separate Mesa and Debian libraries. The inherited AmiPi603 GL
+license inventory is in scripts/mesa/LICENSES.txt. The matching GNU library
+source packages are attached as gl-sources.tar with each release. Extract the tar
+and use dpkg-source -x on each .dsc. See Hardware/loader/LICENSE.sha256 for
+the loader hash implementation.
+
+Raspberry Pi device tree and license files are fetched separately from
+https://github.com/raspberrypi/firmware. Revisions and digests are recorded in
+tools/mkcard/firmware-pins.json. No operating system, proprietary SDK or ROM
+is included. AmigaOS belongs to its respective rights holders.

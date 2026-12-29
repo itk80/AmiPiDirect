@@ -1,0 +1,22 @@
+{
+  "boot": {
+    "COPYING.linux": {
+      "repository": "raspberrypi/firmware",
+      "revision": "511dd35ba1fa3e263b3a142e489200ea8d513fed",
+      "path": "boot/COPYING.linux",
+      "sha256": "af8067302947c01fd9eee72befa54c7e3ef8a48fecde7fd71277f2290b2bf0f7"
+    },
+    "LICENCE.broadcom": {
+      "repository": "raspberrypi/firmware",
+      "revision": "511dd35ba1fa3e263b3a142e489200ea8d513fed",
+      "path": "boot/LICENCE.broadcom",
+      "sha256": "c7283ff51f863d93a275c66e3b4cb08021a5dd4d8c1e7acc47d872fbe52d3d6b"
+    },
+    "bcm2712-rpi-cm5-cm5io.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "dcca4969e53d2a25e688f0f228a09486786d54c0",
+      "path": "boot/bcm2712-rpi-cm5-cm5io.dtb",
+      "sha256": "b297f9516345eb4eb22d22f4c364fcb3705970f28b6d87875583dadf37fbb3ac"
+    }
+  }
+}
