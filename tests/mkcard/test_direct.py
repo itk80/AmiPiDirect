@@ -49,3 +49,21 @@ class Direct(unittest.TestCase):
     def test_offline(self):
         with self.assertRaises(ValueError):
             m.firmware_fetch.collect(self.root, True)
+
+    def test_profiles(self):
+        for storage in ('sd', 'emmc', 'nvme'):
+            for cow in (False, True):
+                dst = self.root / (storage+str(cow))
+                dst.mkdir()
+                for name in m.PAYLOAD:
+                    (self.root/name).write_bytes(name.encode())
+                m.boot_tree(self.root, dst, dict.fromkeys(m.firmware_fetch.PINS['boot'],b'test'), storage, cow)
+                self.assertEqual((dst/'direct.gz').read_text(), 'nvme.gz' if storage=='nvme' else 'AmiPiDirect.gz')
+                self.assertEqual((dst/'cow.gz').read_text(), 'nvme-cow.gz' if storage=='nvme' else 'sd-cow.gz')
+                self.assertIn('kernel='+('cow.gz' if cow else 'direct.gz'), (dst/'config.txt').read_text().splitlines())
+                block=m.make_mbr(storage,0x800000)
+                self.assertEqual(len(block),512)
+                self.assertEqual(block[432:440]==b'ADNVME01',storage=='nvme')
+                self.assertEqual(block[466],0x76)
+        with self.assertRaises(ValueError):
+            m.make_mbr('nvme',0x800001)

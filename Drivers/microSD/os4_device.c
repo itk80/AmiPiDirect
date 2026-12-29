@@ -482,7 +482,7 @@ static struct sd_base *init(struct sd_base *base, BPTR segment, struct ExecIFace
     lib->lib_Node.ln_Name = (STRPTR)DEVICE_NAME;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
     lib->lib_Version = 1;
-    lib->lib_Revision = 7;
+    lib->lib_Revision = 8;
     lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.8";
     base->sense_key = 0;
     base->sense_asc = 0;

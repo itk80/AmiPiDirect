@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Build an eMMC image for AmiPi Direct CM5 from licensed Classic media."""
+"""Build an SD, eMMC or NVMe image for AmiPi Direct CM5 from licensed Classic media."""
 import argparse
 import hashlib
 import json
@@ -298,14 +298,11 @@ def build(args):
         ffs = install(system, args.artifacts, tree)
         if hashlib.sha256(find(system,'Kickstart/kernel').read_bytes()).hexdigest() != KERNEL:
             raise ValueError('Direct requires Classic kernel 54.57 (Update 3)')
-        boot_tree(args.artifacts, boot, files)
+        boot_tree(args.artifacts, boot, files, args.storage, args.cow)
         fat_image(tmp / 'boot.fat', boot)
         amiga_image(tmp / 'amiga.hdf', system, ffs, args.system_mb, args.install_mb)
         sectors = (tmp / 'amiga.hdf').stat().st_size // 512
-        mbr = bytearray(512)
-        for offset, kind, start, count in ((446, 0x0c, BOOT_START, BOOT_SECTORS), (462, 0x76, AMIGA_START, sectors)):
-            mbr[offset:offset + 16] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', kind, b'\xfe\xff\xff', start, count)
-        mbr[510:] = b'\x55\xaa'
+        mbr = make_mbr(args.storage, sectors)
         image = tmp / 'card.img'
         with image.open('wb') as out:
             out.truncate((AMIGA_START + sectors) * 512)
@@ -327,12 +324,12 @@ def build(args):
         except FileExistsError:
             raise ValueError('output appeared during build; left untouched') from None
     print('Created image:', args.output.name)
-    print('This image contains your OS. Keep it private. Runtime writes are temporary.')
+    print('Keep the image private.', 'Temporary COW writes.' if args.cow else 'Persistent writes enabled.')
 
 
 KERNEL = 'cfca24c08df118bea7001553a3f3c4f3aa95dd787c9527c40192af4653556f3f'
 PAYLOAD = (*DRIVERS, USB_DRIVER, 'PiMon', 'PiNet', 'GLLib', 'minigl.library',
-           'SoftComposite', 'AmiPiDirect.gz')
+           'SoftComposite', 'AmiPiDirect.gz', 'sd-cow.gz', 'nvme.gz', 'nvme-cow.gz')
 DEFAULT = Path(__file__).resolve().parent / 'payload'
 
 
@@ -346,16 +343,33 @@ def verify(folder):
             raise ValueError('Invalid or missing Direct file: ' + name)
 
 
-def boot_tree(artifacts, target, files):
+def make_mbr(storage, sectors):
+    if sectors != 0x800000:
+        raise ValueError("Unexpected system slice length")
+    mbr = bytearray(512)
+    for offset, kind, start, count in ((446, 0x0c, BOOT_START, BOOT_SECTORS), (462, 0x76, AMIGA_START, sectors)):
+        mbr[offset:offset + 16] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', kind, b'\xfe\xff\xff', start, count)
+    mbr[510:] = b'\x55\xaa'
+    if storage == 'nvme':
+        mbr[432:440] = b'ADNVME01'
+    return mbr
+
+
+def boot_tree(artifacts, target, files, storage="emmc", cow=False):
     for name in firmware_fetch.PINS['boot']:
         (target / name).write_bytes(files[name])
-    shutil.copyfile(artifacts / 'AmiPiDirect.gz', target / 'direct.gz')
-    (target / 'config.txt').write_text('''# AmiPi Direct CM5 eMMC preview
+    if storage not in ('sd','emmc','nvme'):
+        raise ValueError("Unknown storage")
+    nvme = storage == 'nvme'
+    shutil.copyfile(artifacts / ('nvme.gz' if nvme else 'AmiPiDirect.gz'), target / 'direct.gz')
+    shutil.copyfile(artifacts / ('nvme-cow.gz' if nvme else 'sd-cow.gz'), target / 'cow.gz')
+    kernel = 'cow.gz' if cow else 'direct.gz'
+    (target / 'config.txt').write_text(f'''# AmiPi Direct CM5 {storage} preview
 [cm5]
 arm_64bit=1
 os_check=0
 disable_splash=1
-kernel=direct.gz
+kernel={kernel}
 kernel_address=0x80000
 device_tree=bcm2712-rpi-cm5-cm5io.dtb
 total_mem=2048
@@ -369,6 +383,8 @@ framebuffer_height=1080
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--storage', choices=['emmc','sd','nvme'], default='emmc')
+    parser.add_argument('--cow', action='store_true', help='Diagnostic only. Discard guest writes at restart')
     parser.add_argument('--iso', type=Path, required=True)
     parser.add_argument('--update', type=Path, action='append', required=True, help='Repeat for Updates 1, 2 and 3')
     parser.add_argument('--output', type=Path, required=True, help='New regular .img file')

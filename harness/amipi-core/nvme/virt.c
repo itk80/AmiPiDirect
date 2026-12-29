@@ -31,3 +31,10 @@ void test1(void){
     asm volatile("hlt #0xf000"::"r"(x0),"r"(x1):"memory");
     for(;;){}
 }
+#ifdef DIRECT_CARD
+/* Match the target's strict alignment when the MMU is disabled in virt. */
+void *memcpy(void *dst,const void *src,__SIZE_TYPE__ count){
+    for(__SIZE_TYPE__ i=0;i<count;i++)((uint8_t*)dst)[i]=((const uint8_t*)src)[i];
+    return dst;
+}
+#endif

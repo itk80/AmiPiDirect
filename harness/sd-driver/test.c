@@ -1412,7 +1412,7 @@ int main(int argc, char **argv)
     port_max=256; /* maximum-sized resident allocation; cases vary the port limit afterwards */
     CHECK(init(&base, 0, &exec_if) == &base);
     manager_if.Data.LibBase = &base.device.dd_Library;
-    CHECK(base.device.dd_Library.lib_Version == 1 && base.device.dd_Library.lib_Revision == 7);
+    CHECK(base.device.dd_Library.lib_Version == 1 && base.device.dd_Library.lib_Revision == 8);
     CHECK(strstr(base.device.dd_Library.lib_IdString, " 1.8") != NULL);
     CHECK(strstr(resident.rt_IdString, " 1.8") != NULL);
     CHECK(base.async == (suite_async && !SD_FORCE_SYNC));

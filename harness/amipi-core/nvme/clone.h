@@ -24,7 +24,7 @@ static int geometry3(const struct source3 *s){
     return s->total>16 && s->total<MARK3 && s->first && s->first<s->total &&
         s->size && s->size<=s->total-s->first;
 }
-static int eligible3(const struct source3 *s){
+static inline int eligible3(const struct source3 *s){
     if(!geometry3(s)||!s->io(READ3,MARK3,1,dst3))return 0;
     return get3(dst3)==0x41504e33 && get3(dst3+4)==2 && get3(dst3+8)==s->total &&
         get3(dst3+12)==s->first && get3(dst3+16)==s->size &&

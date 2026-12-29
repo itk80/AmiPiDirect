@@ -20,6 +20,21 @@ static int simulate(unsigned op,unsigned a,unsigned n,uint8_t *b){
 #ifdef N5
 static void note5(const char *s,unsigned a){metric1(s,a);}
 static int trial3(void){
+#ifdef DIRECT_CARD
+    uint8_t mbr[512];
+    if(!simulate(READ3,0,1,mbr) || !slice5(mbr))return 0;
+    mbr[432]^=1;
+    if(slice5(mbr))return 0;
+    for(unsigned i=0;i<65536;i++)src3[i]=i*23+(i>>9);
+    if(!simulate(READ3,START5+4096,128,dst3))return 0;
+#ifdef SECOND_BOOT
+    if(!same3(src3,dst3,65536))return 0;
+    report("DIRECT NVME REBOOT PASS");
+    return 1;
+#else
+    if(same3(src3,dst3,65536))return 0;
+#endif
+#endif
     struct source3 test={SOURCE5,START5,LENGTH5,0,simulate,note5};
     if(eligible3(&test))return 0;
     if(simulate(WRITE3,0,1,src3)||simulate(WRITE3,MARK3,1,src3)||

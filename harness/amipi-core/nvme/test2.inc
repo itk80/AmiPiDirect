@@ -34,7 +34,11 @@ static int test2(struct block0 *d,const char *model){
     metric1("N2 1MiB us",(counter()-t)*1000000/bcm2712_cntfrq());
 #if defined(N2_WRITE) || defined(N3)
     /* Disposable test target only. No filesystem is attached. */
-#ifndef N2_VIRT
+#if !defined(N2_VIRT) || defined(DIRECT_CARD)
+#ifdef DIRECT_CARD
+    if(d->blocks<SOURCE5 || d->bytes!=512 || ns1!=1 ||
+       !read0(d,0,1,page,sizeof page) || !slice5(page))return 0;
+#else
     static const char expected[]="N1 SSDPR-PX600L-512-80";
     for(unsigned i=0;i<43;i++)
         if(model[i]!=(i<sizeof expected-1?expected[i]:' '))return 0;
@@ -43,6 +47,7 @@ static int test2(struct block0 *d,const char *model){
     if(!read0(d,0,n,page,sizeof page))return 0;
     for(unsigned i=0;i<sizeof page;i++)if(page[i] || check[i])return 0;
     report("N2 TARGET OK");
+#endif
 #endif
 #endif
 #ifdef N3

@@ -2,7 +2,7 @@
  * D54: CPU1 synchronous writes, restricted to the D53 eMMC layout.
  * No retry or RAM fallback on a failed or uncertain write. */
 #include "emmc.h"
-#ifdef N6
+#if defined(N6) || (defined(DIRECT_CARD) && defined(N5))
 #include "../nvme/n5.h"
 #define EXPECTED54 SPAN5
 #else
@@ -26,7 +26,11 @@ static uint8_t check_data[DIRECT_MAX*512] __attribute__((aligned(64)));
 unsigned __wrap_direct_emmc_open(unsigned *info){
     writable=0;
     sectors=loader_open42(info);
-    if(sectors!=EXPECTED54 || info[0]!=0x40000 || info[1]!=sectors || info[2]){
+    int approved=sectors==EXPECTED54;
+#if defined(DIRECT_CARD) && !defined(N5)
+    approved |= sectors==0x800000;
+#endif
+    if(!approved || info[0]!=0x40000 || info[1]!=sectors || info[2]){
         loader_log("D54 LAYOUT FAIL",sectors);
         return 0;
     }

@@ -14,11 +14,15 @@ static uint64_t now_us(void){
 #include "client.inc"
 #endif
 unsigned direct_emmc_open(unsigned *info){
+#ifndef DIRECT_CARD
     struct source3 s={SOURCE5,START5,LENGTH5,0,io3,loader_log};
+#endif
     selected3=0;
     info[0]=info[1]=info[3]=0;info[2]=1;
     loader_log("N5 NVME ONLY",SOURCE5);
+#ifndef DIRECT_CARD
     if(!eligible3(&s)){loader_log("N5 receipt rejected",0);return 0;}
+#endif
     if(!io3(READ3,0,1,dst3)||!slice5(dst3)){loader_log("N5 MBR rejected",0);return 0;}
     if(!io3(READ3,START5,16,dst3))return 0;
 #ifdef N6

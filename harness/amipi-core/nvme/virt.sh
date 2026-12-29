@@ -31,14 +31,14 @@ done
 aarch64-linux-gnu-gcc -DN3 -DN3_CLONE -O2 -Wall -Werror -mgeneral-regs-only -ffreestanding -static -nostdlib -Wl,--build-id=none -T "$tmp/t.ld" virt.c -o "$tmp/t.elf"
 truncate -s 0 "$tmp/disk"
 truncate -s 512G "$tmp/disk"
-timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/disk",format=raw,if=none,id=drive0,snapshot=on -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out"
+timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/disk",format=raw,if=none,id=drive0,snapshot=on -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out" || { tail -18 "$tmp/out"; exit 1; }
 cat "$tmp/out"
 grep -q 'N3 PASS' "$tmp/out"
 
 aarch64-linux-gnu-gcc -DN3 -DN5 -DN6 -DN7 -O2 -Wall -Werror -mgeneral-regs-only -ffreestanding -static -nostdlib -Wl,--build-id=none -T "$tmp/t.ld" virt.c -o "$tmp/t.elf"
 truncate -s 0 "$tmp/disk"
 truncate -s 512G "$tmp/disk"
-timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/disk",format=raw,if=none,id=drive0,snapshot=on -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out"
+timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/disk",format=raw,if=none,id=drive0,snapshot=on -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out" || { tail -18 "$tmp/out"; exit 1; }
 cat "$tmp/out"
 grep -q 'N5 RANGE FLUSH READBACK OK' "$tmp/out"
 grep -q 'N7 PRP PASS' "$tmp/out"
@@ -46,9 +46,30 @@ grep -q 'N7 PRP PASS' "$tmp/out"
 aarch64-linux-gnu-gcc -DN3 -DN5 -DN6 -DN7 -DN8 -O2 -Wall -Werror -mgeneral-regs-only -ffreestanding -static -nostdlib -Wl,--build-id=none -T "$tmp/t.ld" virt.c -o "$tmp/t.elf"
 truncate -s 0 "$tmp/disk"
 truncate -s 512G "$tmp/disk"
-timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/disk",format=raw,if=none,id=drive0,snapshot=on -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out"
+timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/disk",format=raw,if=none,id=drive0,snapshot=on -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out" || { tail -18 "$tmp/out"; exit 1; }
 cat "$tmp/out"
 grep -q 'N5 RANGE FLUSH READBACK OK' "$tmp/out"
 grep -q 'N7 PRP PASS' "$tmp/out"
 grep -q 'N8 FUA PASS' "$tmp/out"
 grep -q 'N8 STALE CQ REJECTED' "$tmp/out"
+
+# Two independent QEMU processes. Only this disposable, private file is writable.
+python3 - "$tmp/card" <<'PY'
+import struct,sys
+m = bytearray(512)
+m[432:440] = b'ADNVME01'
+for pos,kind,first,count in ((446,12,2048,126*2048),(462,118,262144,8388608)):
+    m[pos+4]=kind
+    struct.pack_into('<II',m,pos+8,first,count)
+m[510:]=bytes([85,170])
+with open(sys.argv[1],'xb') as f:
+    f.write(m)
+    f.truncate(512*(262144+8388608))
+PY
+for boot in FIRST_BOOT SECOND_BOOT; do
+    aarch64-linux-gnu-gcc -DN3 -DN5 -DN7 -DN8 -DDIRECT_CARD -mstrict-align -D"$boot" -O2 -Wall -Werror -mgeneral-regs-only -ffreestanding -static -nostdlib -Wl,--build-id=none -T "$tmp/t.ld" virt.c -o "$tmp/t.elf"
+    timeout 5 qemu-system-aarch64 -M virt,highmem=off -cpu cortex-a72 -m 128M -nodefaults -display none -serial stdio -semihosting -kernel "$tmp/t.elf" -drive file="$tmp/card",format=raw,if=none,id=drive0 -device nvme,drive=drive0,serial=TEST,addr=1 >"$tmp/out" || { tail -18 "$tmp/out"; exit 1; }
+    cat "$tmp/out"
+    grep -q 'N3 PASS' "$tmp/out"
+done
+grep -q 'DIRECT NVME REBOOT PASS' "$tmp/out"

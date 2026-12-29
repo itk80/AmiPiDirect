@@ -16,10 +16,10 @@ void __wrap_tick(unsigned ignored){
 extern void loader_log(const char *,unsigned);
 extern void __real_StartupPPC(void);
 void __wrap_StartupPPC(void){
-#if N5
+#if N5 && D54
     loader_log("N5 NVMe verified RW, blocks",PPC_MAX_BLOCKS);
 #elif D54
-    loader_log("D54 eMMC verified RW, blocks",PPC_MAX_BLOCKS);
+    loader_log("D54 SD/eMMC verified RW, blocks",PPC_MAX_BLOCKS);
 #else
     loader_log("D42 own COW active, PC unavailable, blocks",PPC_MAX_BLOCKS);
 #endif

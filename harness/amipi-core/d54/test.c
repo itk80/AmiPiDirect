@@ -32,6 +32,14 @@ int main(void){
     unsigned info[]={0x40000,0x1400000,0,0};
     uint8_t data[DIRECT_MAX*512];
     for(unsigned i=0;i<sizeof data;i++)data[i]=(uint8_t)(i^93);
+#ifdef DIRECT_CARD
+    info[1]=0x800000;
+    assert(__wrap_direct_emmc_open(info)==0x800000);
+    assert(!__wrap_direct_emmc_write(0x800000,1,data));
+    info[1]=0x800001;
+    assert(!__wrap_direct_emmc_open(info));
+    info[1]=0x1400000;
+#endif
     assert(!__wrap_direct_emmc_write(4096,1,data));
     for(unsigned i=0;i<3;i++){
         info[i]^=1;assert(!__wrap_direct_emmc_open(info));info[i]^=1;

@@ -15,9 +15,9 @@ def main():
     panel = ttk.Frame(root, padding=18)
     panel.pack(fill="both", expand=True)
     panel.columnconfigure(1, weight=1)
-    ttk.Label(panel, text="Create a new eMMC image", font=("TkDefaultFont", 16, "bold")).grid(
+    ttk.Label(panel, text="Create a new system image", font=("TkDefaultFont", 16, "bold")).grid(
         row=0, columnspan=3, sticky="w")
-    ttk.Label(panel, text="Preview  •  Writes during use are temporary. Keep the image private.").grid(
+    ttk.Label(panel, text="Persistent writes by default. Keep the image private.").grid(
         row=1, columnspan=3, pady=10, sticky="w")
     paths = [tk.StringVar() for _ in range(5)]
 
@@ -35,6 +35,13 @@ def main():
         ttk.Button(panel, text="Browse…", command=lambda i=i: choose(i)).grid(row=i+2, column=2)
     status = tk.StringVar(value="Allow 16 GiB free space. Internet required for Raspberry Pi files.")
     ttk.Label(panel, textvariable=status, wraplength=500).grid(row=7, columnspan=3, pady=12)
+    media = tk.StringVar(value="eMMC")
+    cow = tk.BooleanVar(value=False)
+    ttk.Label(panel, text="Target").grid(row=9, column=0, sticky="w")
+    ttk.Combobox(panel, textvariable=media, values=("eMMC","SD","NVMe"),
+                 state="readonly", width=10).grid(row=9, column=1, sticky="w", padx=8, pady=10)
+    ttk.Checkbutton(panel, text="Diagnostics only • discard writes on restart (COW)",
+                    variable=cow).grid(row=10, columnspan=3, sticky="w")
     events = queue.Queue()
 
     def worker(args):
@@ -68,6 +75,9 @@ def main():
             messagebox.showwarning("Missing input", "Choose all five files.")
             return
         args = [sys.executable, "-Bu", str(Path(__file__).with_name("mkcard.py")), "--iso", paths[0].get()]
+        args.extend(["--storage", media.get().lower()])
+        if cow.get():
+            args.append("--cow")
         for p in paths[1:4]:
             args.extend(["--update", p.get()])
         args.extend(["--output", paths[4].get()])

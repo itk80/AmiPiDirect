@@ -7,6 +7,9 @@ static struct block0 media3;
 static int serve3(struct port3 *p){
     unsigned a=get3(p->first),n=get3(p->count);
     if(!media3.blocks||failed1)return 0;
+#ifdef DIRECT_COW
+    if(p->op!=READ3)return 0;
+#endif
 #if defined(N3_CLONE) || defined(N5)
     if(p->op==FLUSH3 && !n)return flush2();
 #endif
