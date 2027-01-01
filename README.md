@@ -4,6 +4,12 @@ Run **AmigaOS 4.1 Final Edition Classic** on an Amiga 1200 with a compatible PiS
 
 [Download 0.1.0](https://github.com/itk80/AmiPiDirect/releases/tag/v0.1.0) · [Installation](docs/RC2-install.md) · [Migration](tools/migrate/README.md) · [Application guides](tools/mkcard/AmiPiDocs) · [Licences](NOTICE)
 
+## How AmiPi Direct works
+
+**AmigaOS 4.1 boots directly on AmiPi Direct’s own PowerPC 603e engine.** The OS4 kernel runs PowerPC code, so it does not need a 68k emulator to boot. AmiPi Direct does not include or require the Emu68 emulator. Its own just-in-time (JIT) compiler translates PowerPC instructions to ARM64, its MMU implementation handles PowerPC memory translation and protection, and its hardware bridge connects OS4 to the Amiga through PiStorm32.
+
+**Launch WHDLoad games and demos from Workbench with AmiPiPlay.** The built-in PUAE emulator runs directly on a Raspberry Pi ARM core, outside the PowerPC JIT. AmiPiPlay controls the session from AmigaOS 4.1. Press **Ctrl+F10** to return to Workbench without rebooting.
+
 ## Downloads
 
 Sign in with a GitHub account that has access to this repository. Choose **one** builder. It includes the firmware, migration tools, drivers, desktop applications and emulator. You can build offline.
@@ -19,13 +25,13 @@ GitHub's automatic source archives are for development. The ready-to-run builder
 
 ## What's included in 0.1.0
 
-- A PowerPC 603e execution engine with PPC-to-ARM64 JIT, MMU and a bridge to the Amiga hardware. Direct boots OS4 without starting Emu68.
 - Picasso96 RTG, Composite, Warp3D and Mesa on ARM. Connect the monitor to Raspberry Pi HDMI. The AGA output can show a static startup message.
 - SD/eMMC storage, Ethernet, supported Wi-Fi, USB input, HDMI audio and a dedicated CM5 NVMe profile.
 - **AmiPi Apps** on Workbench, including PiMon, PiNet, AmiPiHDD, DirectUpdate and AmiPiPlay. Open **AmiPiDocs** for short English guides.
-- A separate PUAE executable for WHDLoad games and demos. No additional classic ROM file is needed to boot OS4.
 
 ## Requirements
+
+[Buy AmigaOS 4.1 Final Edition for Classic from Hyperion Entertainment](https://www.hyperion-entertainment.com/index.php/where-to-buy/direct-downloads/174-amigaos-41-final-edition-for-classic). AmigaOS is sold separately. You only need classic Kickstart ROM files for AmiPiPlay games and demos. OS4 boots without them.
 
 Use a compatible PiStorm32 board or carrier, **at least 2 GB of Raspberry Pi RAM**, a spare card or module, an HDMI display, a mouse and a keyboard. For a fresh install supply the Classic FE ISO and the original Update 1, 2 and 3 LHA archives. Keep your installation files, keys and generated images private.
 
