@@ -3,6 +3,9 @@
  * The guest is not running. Only the eMMC read primitive is used. */
 #include <stdint.h>
 #include "../d20/map.h"
+#if defined(DIRECT_CARD) && !defined(N0)
+#include "../../direct-os4/jit/emmc.h"
+#endif
 #include "../d20/heaps.h"
 #define MAP34(addr) ((void*)(0xffffff9000000000ull+(addr)))
 extern int loader34(unsigned,uint8_t *,uint8_t *);
@@ -22,6 +25,9 @@ unsigned __wrap_direct_emmc_open(unsigned *info){
     unsigned n=__real_direct_emmc_open(info);
 #ifdef N0
     if(!n)return 0; /* D42 sparse COW, 32-bit APSD capacity */
+#elif defined(DIRECT_CARD)
+    /* The RDB can span a grown Work volume beyond the legacy 16 GiB. */
+    if(!direct_area(info[0],n) || info[1]!=n || info[2])return 0;
 #else
     if(!n||n>0x2000000)return 0;
 #endif

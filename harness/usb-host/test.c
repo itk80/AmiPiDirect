@@ -9,6 +9,13 @@ static struct UsbHost* host_memory;
 static struct UsbStorage storage;
 static struct Model model;
 static unsigned groups;
+/* B9 SD firmware linked host4 at 0x201000. Emulate its bus address
+ * without ever dereferencing an under-aligned C object. */
+static uint64_t b9_dma(void *ctx, const void *ptr, size_t bytes)
+{
+    assert(ptr == host_memory && bytes == sizeof(struct UsbHost));
+    return 0x201000;
+}
 static void pass(const char* name) { printf("PASS %02u %s\n", ++groups, name); }
 static void fresh(int attach)
 {
@@ -29,6 +36,14 @@ int main(void)
     void* allocated_host;
     assert(!posix_memalign(&allocated_host, 65536, sizeof(struct UsbHost)));
     host_memory = allocated_host;
+    {
+        modelInit(&model, &host);
+        struct UsbPlatform p = modelPlatform(&model);
+        p.dma = b9_dma;
+        assert(usbHostInit(&host, &p) == USB_RANGE && !host.running);
+        modelDestroy(&model);
+        pass("B9 VL805 DMA base 0x201000 rejected before port power");
+    }
     fresh(1);
     assert(host.device[0].configured && host.device[0].slot && host.device[0].vendor == 0x1234);
     assert(storage.lun[0][0].present && storage.lun[0][0].block_bytes == 512 && storage.lun[0][0].blocks == 32768);

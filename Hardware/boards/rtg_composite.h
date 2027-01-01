@@ -117,6 +117,7 @@ static void compUpload(uint8_t *out, unsigned w, unsigned h, unsigned alpha, uns
 
 #if PI5_MASK565
 #include "rtg_mask565.h"
+#include "../../harness/amipi-core/c2/mask17.h"
 static void compMask565(uint8_t *temp, unsigned pitch, unsigned w, unsigned h, unsigned alpha)
 {
     compRows(&comp_dst, temp, pitch, w, h, 0);
@@ -129,7 +130,10 @@ static void compMask565(uint8_t *temp, unsigned pitch, unsigned w, unsigned h, u
             const uint8_t *s = comp_src.page[src >> 12] + (src & 4095);
             const uint8_t *m = comp_mask.page[ma >> 12] + (ma & 4095);
             uint8_t *dst = temp + y * pitch + x * 2;
-            if (n >= 8) pi5MaskSpan(dst, s, m, alpha, n & ~7u);
+            if (n >= 8) {
+                if (alpha == 255) mask17(dst, s, m, n & ~7u);
+                else pi5MaskSpan(dst, s, m, alpha, n & ~7u);
+            }
             for (unsigned k = n & ~7u; k < n; ++k)
                 mask565Pixel(dst + 2*k, s + 2*k, m[k], alpha);
             src += 2*n;

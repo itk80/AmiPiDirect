@@ -25,6 +25,20 @@ static const char *radio(uint32_t flags, const char *want, int old)
 
 int main(void)
 {
+    struct lease_watch lease = {0};
+    for (int i=0;i<5;i++) assert(!request_lease(&lease,!i,!i,1,LEASE_EMPTY));
+    assert(request_lease(&lease,0,0,1,LEASE_EMPTY));
+    int count=0;
+    for(int i=0;i<150;i++)count+=request_lease(&lease,0,0,1,LEASE_EMPTY);
+    assert(count==2);
+    assert(!request_lease(&lease,1,0,1,LEASE_EMPTY));
+    assert(request_lease(&lease,0,0,1,LEASE_EMPTY));
+    for(int i=0;i<20;i++){
+        assert(!request_lease(&lease,0,0,1,LEASE_UNKNOWN));
+        assert(!request_lease(&lease,0,0,1,LEASE_VALID));
+        assert(!request_lease(&lease,0,0,0,LEASE_EMPTY));
+    }
+    puts("PASS DHCP startup grace, late carrier, bounded retries, fixed and valid addresses");
     struct view v; char text[160]; uint8_t join[WIFI_JOIN_SIZE]; const char *why = "";
 
     memset(data, 0, sizeof(data)); assert(!parse_status(data, &v));

@@ -29,7 +29,7 @@ int _start(char *args,int length,struct ExecBase *sys){
     struct Library *card=e->OpenLibrary(e,"AmigaPPCRTG.card",53);
     struct card_base *base=(void*)card;
     int rc=20;
-    if(d && g && card && card->lib_Version==53 && card->lib_Revision==5 &&
+    if(d && g && card && card->lib_Version==53 && (card->lib_Revision==5 || card->lib_Revision==6) &&
        card->lib_PosSize>=sizeof(*base) && base->exec==e && base->owner &&
        base->owner->CardBase==(void*)card && base->owner->WaitVerticalSync){
         struct BoardInfo *board=base->owner;

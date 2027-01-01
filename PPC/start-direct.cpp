@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "machine.h"                        // in place of src/ppc/start.cpp: this machine starts in the kernel
-using namespace Emu68::PPC;
+using namespace AmiPi::PPC;
 static struct { uint64_t engine[PPC_OWN_PRIVATE / 8]; PPCState state; } box;
 static_assert(__builtin_offsetof(PPCState, INT) == 416);        // where host.c sets the two interrupts
 extern "C" {

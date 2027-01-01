@@ -20,7 +20,10 @@ case "$DIRECT_STORAGE" in
     done
     export D52=1 DIRECT_CARD=1
     case "$DIRECT_STORAGE" in
-      sd|emmc) export D54=1 D56=1 D57=1 D58=1 ;;
+      sd|emmc|nvme) export DIRECT_W4=${DIRECT_W4:-1} CM5_HVS=${CM5_HVS:-1} ;;
+    esac
+    case "$DIRECT_STORAGE" in
+      sd|emmc) export DIRECT_WIFI=${DIRECT_WIFI:-1} D54=1 D56=1 D57=1 D58=1 ;;
       nvme) export N1=1 N5=1 N7=1 N8=1 ;;
       nvme-cow) export N1=1 N5=1 DIRECT_COW=1 ;;
       *) export DIRECT_COW=1 ;;

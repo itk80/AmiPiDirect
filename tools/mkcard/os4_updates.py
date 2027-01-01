@@ -159,7 +159,7 @@ def identify(archive):
             digest.update(block)
     result = ARCHIVES.get(digest.hexdigest())
     if result is None:
-        raise ValueError('unreviewed OS4 update archive (SHA-256 not recognized); '
+        raise ValueError(f'{Path(archive).name}: unreviewed OS4 update archive (SHA-256 not recognized); '
                          'only the documented Update 1, Update 2 53.14 and Update 3 53.34 revisions are supported')
     return result
 

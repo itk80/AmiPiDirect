@@ -1,0 +1,33 @@
+AmiPi Direct - GuestBench
+=========================
+
+Check the clock seen by AmigaOS
+The GuestBench icon in AmiPi Apps runs a one-second clock sample and
+displays the result briefly. Use Shell to keep the result visible or save
+it to a file.
+
+1. Locate the program
+Open Shell and enter the following command. Look for GuestBench in the
+output.
+    List SYS:C/GuestBench
+If the file is missing, check which volume you booted from. SYS: refers to
+the current system volume.
+
+2. Take a sample
+Close any other benchmarks, then enter this command.
+    SYS:C/GuestBench --clock-sample 1
+Wait for the prompt to return. Record the complete output, including field
+names and units. The sample describes the clock seen by the PPC program.
+Use PiMon to check the physical Raspberry Pi CPU clock separately.
+
+3. Save the output
+Choose a new filename. The > operator replaces the previous contents of a
+file with the same name.
+    SYS:C/GuestBench >RAM:clock1.txt --clock-sample 1
+    Type RAM:clock1.txt
+Copy the file to disk before restarting. Save the next sample as
+clock2.txt. Record the Direct version and board model with each result.
+
+Interpretation
+A clock sample alone cannot tell you RAM copy speed or game frame rate.
+For memory comparisons, follow the steps in PiBench.readme.

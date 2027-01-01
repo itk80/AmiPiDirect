@@ -1,0 +1,17 @@
+Device = amigappc-sd.device
+Unit = 8
+Flags = 0
+Surfaces = 16
+BlocksPerTrack = 32
+BlockSize = 512
+Reserved = 2
+Interleave = 0
+LowCyl = 40960
+HighCyl = 1953032
+Buffers = 600
+BufMemType = 1
+Mask = 0x7FFFFFFE
+MaxTransfer = 0x1FE00
+DosType = 0x53465302
+FileSystem = SYS:Kickstart/SmartFilesystem
+Activate = 1

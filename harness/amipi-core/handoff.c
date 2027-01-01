@@ -45,7 +45,7 @@ int handoff_test(void)
     for (unsigned i=0;i<IMAGE_LEN;i++) crc=crc_byte(crc,blob[i]);
 #ifdef D49_DISK
     /* Local FFS reference from d34/reference.py, including diskboot.config. */
-    if (~crc!=0x0be94d34) return 20;
+    if (~crc!=0x0be94d34 && ~crc!=0xa9c06f9f) return 20; /* R9 SD geometry build */
     struct launch l={0x4480db80,AREA,VECTORS,88,physical};
 #else
     if (~crc!=0x0e9e0244) return 20;

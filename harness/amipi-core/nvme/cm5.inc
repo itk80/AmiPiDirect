@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0
  * N1: external BCM2712 PCIe1 only, polling, no RP1 reset or MSI.
  * Register definitions/PLL from ../net/pcie.inc. See README for provenance. */
+#ifdef CM5_DATA
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 #define RC1 0x1000110000ull
 #define WIN1 0x1b00000000ull
 #define BAR1 (WIN1+0x1000000)
@@ -38,8 +42,14 @@ static int link1(void){
     fence();
     return 1;
 }
+#ifdef CM5_DATA
+static unsigned data_probe_stage;
+#endif
 static void n1_probe(void){
-#ifdef N3
+#ifdef CM5_DATA
+    report("CM5 NVME PROBE");
+    data_probe_stage=1;
+#elif defined(N3)
     report("N3 PCI1");
 #elif defined(N2_WRITE)
     report("N2 PCI1");
@@ -51,6 +61,9 @@ static void n1_probe(void){
     unsigned id=IO(ep),cls=IO(ep+8)>>8;
     metric1("N1 ID",id);metric1("N1 CLASS",cls);
     if(!id || id==~0u || cls!=0x010802)return;
+#ifdef CM5_DATA
+    data_probe_stage=2;
+#endif
     wr16le(ep+PCI_COMMAND,0x400);
     unsigned type=IO(ep+16)&15;
     if((type&7)!=4){report("N1 BAR TYPE");return;}
@@ -89,6 +102,11 @@ static void n1_probe(void){
     wr16le(ep+PCI_COMMAND,0x406);
     fence();
     int ok=probe1();
+#ifdef CM5_DATA
+    data_probe_stage=ok?DATA_READY:3;
+    if(ok){report("CM5 NVME DATA RW");return;}
+    report("NVME DATA REJECTED");
+#endif
 #ifdef N3
     if(ok){report("N3 MEDIA READY");return;}
 #endif
@@ -102,3 +120,6 @@ static void n1_probe(void){
     report(ok && stopped && !(rd16le(ep+PCI_COMMAND)&6)?"N1 RO PASS":"N1 RO FAIL");
 #endif
 }
+#ifdef CM5_DATA
+#pragma GCC pop_options
+#endif

@@ -41,7 +41,15 @@ static unsigned checksum(const uint8_t *p,unsigned n,unsigned sum){
 static unsigned pseudo(const uint8_t *p,unsigned len){
     return u16(p+12)+u16(p+14)+u16(p+16)+u16(p+18)+17+len;
 }
-#ifdef D19
+#ifdef CM4_RUN
+#define PEER CM4_PEER
+#include "../c2/io.inc"
+#include "../c2/live-net.h"
+#if CM4_PEER && defined(RTG_STATS)
+#include "../c2/e6.h"
+#endif
+#endif
+#if defined(D19) || defined(CM4_RUN)
 #include "../d19/service.inc"
 #endif
 static void emit(unsigned n){
@@ -135,6 +143,26 @@ static void console_packet(const uint8_t *p,unsigned n,uint64_t now){
     unsigned count=0;
 #ifdef D15
 #ifdef D52
+#if defined(CM5_BOOT) && defined(CORE_2712)
+    /* Fixed read-only HVS6 diagnostics, restricted to the configured peer. */
+    if(*d=='h' && len==9 && !virt && started && be(h+12)==PEER){
+        volatile unsigned *stats=(void*)0x68201e00ul;
+        for(unsigned i=0;i<36;i++)w32(r+3+i*4,stats[16+i]);
+        count=144;
+    }else if(*d=='H' && len==9 && !virt && started && be(h+12)==PEER){
+        volatile unsigned *stats=(void*)0x68201e00ul;
+        volatile unsigned *hv=(void*)0x107c580000ul;
+        for(unsigned i=0;i<16;i++)w32(r+3+i*4,stats[i]);
+        count=64;
+        for(unsigned i=0;i<6;i++){
+            unsigned ix=(i<3?0x44+32*i:0x118+64*(i-3))/4;
+            unsigned st=hv[ix],head=hv[ix+1]&4095;
+            w32(r+3+count,st);w32(r+7+count,head);count+=8;
+            for(unsigned k=0;k<16;k++,count+=4)
+                w32(r+3+count,((st>>13)&3)==2 && head<=4080?hv[4096+head+k]:0);
+        }
+    }else
+#endif
     /* Read-only milestones. Do not touch shared guest memory before launch. */
     if(*d=='T' && len==9 && (virt || be(h+12)==PEER)){
         w32(r+3,boot_ms());
@@ -228,6 +256,42 @@ static void console_packet(const uint8_t *p,unsigned n,uint64_t now){
         count=32;
     }else
 #endif
+#ifdef CM4_RUN
+#if CM4_PEER && defined(RTG_STATS)
+    if(*d=='X' && len==9 && live4 && be(h+12)==CM4_PEER){
+        volatile unsigned *ring=(void *)(uintptr_t)E6_BASE;
+        unsigned seq=__builtin_bswap32(__atomic_load_n(ring,__ATOMIC_ACQUIRE));
+        w32(r+3,seq);
+        w32(r+7,(unsigned)(counter()/(GET(cntfrq_el0)/1000)));
+        w32(r+11,q4[0]);
+        for(unsigned j=0;j<E6_COUNT;j++)
+            w32(r+15+4*j,__builtin_bswap32(ring[1+((seq+j)%E6_COUNT)]));
+        count=12+4*E6_COUNT;
+    }else
+#endif
+    if(*d=='O' && len==9 && live4 && be(h+12)==CM4_PEER){
+        unsigned stats[]={net_out,net_in,net_drop,net->enabled,net->link,mouse4,pad4.keys,IO(0x68000000)&255};
+        for(unsigned j=0;j<8;j++)w32(r+3+j*4,stats[j]);
+        count=32;
+    }else if(*d=='B' && len==13 && live4){
+        w32(r+3,reads4);w32(r+7,worker_ack[0]);
+        w32(r+11,__builtin_bswap32(IO(0x68201044)));
+        w32(r+15,0);count=16;
+    }else if(*d=='J' && len==13 && live4 && be(h+12)==CM4_PEER){
+        unsigned pos=be(d+1),end=__builtin_bswap32(IO(0x68210000));
+        asm volatile("dmb ish":::"memory");
+        if(end>0xfffc || pos>end)return;
+        while(pos<end && count<1024)r[3+count++]=*(volatile uint8_t*)(0x68210004ul+pos++);
+    }else if(*d=='G' && len==9 && live4 && be(h+12)==CM4_PEER){
+        for(unsigned j=0;j<6;j++)w32(r+3+4*j,__builtin_bswap32(IO(0x68232000+4*j)));
+        count=24;
+    }else if(*d=='K' && len==9 && live4){
+        for(unsigned j=0;j<9;j++)w32(r+3+4*j,__builtin_bswap32(q4[4+j]));
+        w32(r+39,failed4);w32(r+43,reads4);
+        w32(r+47,worker_ack[0]);w32(r+51,__builtin_bswap32(IO(0x68201044)));
+        count=52;
+    }else
+#endif
     if(*d=='P' && len==9){
         static const char pong[]="AmiPi " D14_VERSION;
         for(unsigned i=0;i<sizeof pong;i++)r[3+count++]=pong[i];
@@ -248,16 +312,48 @@ static void serve_net(bool qemu){
     if(virt){
         if(!virt_init()){report("VIRTIO FAIL");return;}
         report("VIRTIO OK");
+#ifdef CORE_2711
+    }else{
+#ifdef CM4_RUN
+        if(live4)io4_start();
+#endif
+#ifdef CM4_RUN
+        /* GENET probing can fail while the PHY is settling. Never
+         * abandon the SD/USB worker after releasing the PPC core. */
+        while(live4 && !genet_init()){
+            report("GENET RETRY");
+            uint64_t begin=counter();
+            while(counter()-begin<GET(cntfrq_el0)){
+                service4();io4_poll();
+            }
+        }
+        if(!live4 && !genet_init())
+#else
+        if(!genet_init())
+#endif
+        {char msg[]="GENET FAIL 0";msg[11]+=stage;report(msg);return;}
+        value("PHY",phy_addr);
+        report("GENET OK");
+#ifdef CM4_RUN
+        if(live4)net_on();
+#endif
+    }
+#else
     }else{
         int rc=rp_attach_hw();
         if(rc){char msg[]="PCIE FAIL 0";msg[10]+=-rc;report(msg);return;}
         report("PCIE RP1 OK");
 #ifdef N1
+#ifdef CM5_DATA
+        if(!pi5b)n1_probe();
+#else
         if(!phy_addr)n1_probe();
 #endif
+#endif
 #ifdef D19
-        if(!pi5_eth_init()){
-            report("GEM FAIL");
+        p1_fan(0);
+        if(!p1_eth()){
+            char msg[]="GEM FAIL 0";msg[9]+=stage;report(msg);
             ps_diagnostic(false,report);
             if(accepting && !remaining)launch();
             return;
@@ -265,8 +361,13 @@ static void serve_net(bool qemu){
 #else
         if(!pi5_eth_init()){char msg[]="GEM FAIL 0";msg[9]+=stage;report(msg);return;}
 #endif
+#ifdef D19
+        if(pi5b && !mode)report("GEM NO LINK");
+        else
+#endif
         report("GEM OK");
     }
+#endif
 #ifdef D14_BUS
     ps_diagnostic(qemu,report);
 #endif
@@ -276,15 +377,37 @@ static void serve_net(bool qemu){
     uint64_t hz=GET(cntfrq_el0),start=counter();
     xid=(unsigned)start^be(mac+2);
     for(;;){
+#ifdef CM4_RUN
+        service4();
+#endif
+#ifdef CM5_DATA
+        if(started)fw_poll();
+#endif
         uint64_t now=counter();
         if(!virt){
+#ifndef CORE_2711
             if(!pcie2_link_is_up()){
 #ifdef N3
                 if(started){poll3();continue;}
 #endif
                 report("PCIE LOST");return;
             }
+#endif
             poll_link();
+#ifdef CM4_RUN
+            if(live4){
+                io4_poll();
+                net_poll();
+                enum net4_action action=net4_step(
+                    __atomic_load_n(&net->enabled,__ATOMIC_ACQUIRE), mode!=0, now);
+                if(action==NET4_WAIT)continue;
+                if(action==NET4_GUEST){
+                    unsigned n=gem_receive(input);
+                    if(n && !deliver(input,n))console_packet(input,n,now);
+                    continue;
+                }
+            }
+#endif
         }
 #ifdef D19
         if(started){
@@ -340,5 +463,9 @@ static void serve_net(bool qemu){
 #endif
 #endif
     }
+#ifdef CORE_2711
+    if(!virt)genet_stop();
+#else
     if(!virt){wr32le(GEM_BASE+NCR,MPE);fence();}
+#endif
 }

@@ -17,12 +17,25 @@ extern "C" {
 #include <stdint.h>
 #include <stdarg.h>
 
-#include "RegLock.h"
+#include <stdbool.h>
+#include <stddef.h>
 
-#ifdef NULL
-#undef NULL
+/* Live PPC registers survive calls through the bridge. GCC 15 can still
+ * use v22 in vectorized MMU code with the -ffixed options alone. */
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__clang__)
+typedef unsigned char direct_simd __attribute__((vector_size(16)));
+#define DIRECT_RESERVE(n) register direct_simd direct_live_##n asm("q" #n)
+DIRECT_RESERVE(19);
+DIRECT_RESERVE(20);
+DIRECT_RESERVE(21);
+DIRECT_RESERVE(22);
+DIRECT_RESERVE(23);
+DIRECT_RESERVE(24);
+DIRECT_RESERVE(25);
+DIRECT_RESERVE(26);
+#undef DIRECT_RESERVE
 #endif
-#define NULL ((void*)0)
+
 #define TRUE 1
 #define FALSE 0
 
@@ -66,7 +79,7 @@ static inline uint16_t LE16(uint16_t x) { return x; }
 
 #endif
 
-typedef unsigned long size_t;
+
 
 static inline uint32_t rd32le(uintptr_t iobase) {
     return LE32(*(volatile uint32_t *)(iobase));
@@ -116,74 +129,16 @@ static inline void dmb() {
     __asm__ volatile ("dmb sy");
 }
 
-typedef void (*putc_func)(void *data, char c);
-void vkprintf_pc(putc_func putc_f, void *putc_data, const char * format, va_list args);
-void kprintf_pc(putc_func putc_f, void *putc_data, const char * format, ...);
-void vkprintf(const char * format, va_list args);
-void kprintf(const char * format, ...);
-void arm_flush_cache(uintptr_t addr, uint32_t length);
-void arm_icache_invalidate(uintptr_t addr, uint32_t length);
-void arm_dcache_invalidate(uintptr_t addr, uint32_t length);
-void arm_flush_dcache_for_jit(uintptr_t addr, uint32_t length);
-void arm_flush_icache_for_jit(uintptr_t addr, uint32_t length);
-void clear_entire_dcache();
-const char *remove_path(const char *in);
-size_t strlen(const char *c);
-int strcmp(const char *s1, const char *s2);
-int strncmp(const char *s1, const char *s2, size_t n);
-void *memmove(void *dst, const void *src, size_t sz);
-void *memcpy(void *dst, const void *src, size_t sz);
-void *memset(void *ptr, int fill, size_t sz);
-#undef strstr
-char *strstr(const char *str, const char *find);
-void bzero(void *ptr, size_t sz);
-void platform_init();
-void platform_post_init();
-void platform_report_stealth();
-void setup_serial();
-bool is_serial_up();
-
-const char * find_token(const char * string, const char * token);
-
-extern void * firmware_file;
-extern uint32_t firmware_size;
-extern void * tlsf;
-extern void * jit_tlsf;
-
-struct MemoryBlock {
-    uintptr_t mb_Base;
-    uintptr_t mb_Size;
-};
-
-extern struct MemoryBlock *sys_memory;
-
-struct Result32 {
-    uint32_t q;
-    uint32_t r;
-};
-
-struct Result64 {
-    uint64_t q;
-    uint64_t r;
-};
-
-struct BuildID {
-    uint32_t bid_NameLen;
-    uint32_t bid_DescLen;
-    uint32_t bid_Type;
-    uint8_t bid_Data[1];
-};
-
-struct Result32 uidiv(uint32_t n, uint32_t d);
-struct Result32 sidiv(int32_t n, int32_t d);
-struct Result64 uldiv(uint64_t n, uint64_t d);
-struct Result64 sldiv(int64_t n, int64_t d);
-
-#ifdef RASPI
-#include "support_rpi.h"
-#endif
-
-#define likely(x)       __builtin_expect(!!(x), 1) 
+void kprintf(const char *, ...);
+void arm_flush_cache(uintptr_t, uint32_t);
+void arm_icache_invalidate(uintptr_t, uint32_t);
+void arm_dcache_invalidate(uintptr_t, uint32_t);
+size_t strlen(const char *);
+void *memcpy(void *, const void *, size_t);
+void *memset(void *, int, size_t);
+void bzero(void *, size_t);
+extern void *tlsf;
+#define likely(x)       __builtin_expect(!!(x), 1)
 #define unlikely(x)     __builtin_expect(!!(x), 0)
 #define __used__        __attribute__((used))
 

@@ -1,0 +1,36 @@
+AmiPi Direct - AmiPiPlay
+========================
+
+Start a WHDLoad game or demo
+Close any 3D game using Mesa. Open AmiPi Apps and double-click AmiPiPlay.
+The emulator and the Mesa graphics server take turns using the same
+resources.
+
+1. Prepare the files
+In Settings, check the Emulator drawer. The default location is
+SYS:Utilities/AmiPiPlay/Emulator. Open Kickstarts and click Choose... next
+to the correct Amiga model. Select your own uncompressed ROM. The launcher
+checks its size and version and remembers the path. Keep that volume
+mounted. Auto restores the default file in the Emulator drawer. Keep games
+in a separate drawer such as DATA:Games.
+
+2. Build the game list
+On the Games page, add a drawer containing WHDLoad installations. You can
+add up to four drawers. Both LHA archives and unpacked installations are
+supported. Rescan after copying files. If a game is missing, clear the
+search filter and check that its volume is mounted.
+
+3. Set up the controls
+In Controllers, select a joystick for port 1 and a mouse for port 0 if the
+game needs one. Check the second button assignment. Use per-game settings
+when a change should apply to one title only.
+
+4. Play and return to the desktop
+Select the game in Games and click Start. To return, press and release
+Ctrl + F10. Wait for the launcher to finish saving. If Store saves
+appears, use it before starting another game.
+
+Protect your progress
+Open Saves to see which games have saved data. Back up WHDSaves and
+AmiPiPlay.cfg before moving folders or deleting saves. In diagnostic COW
+mode, disk changes may disappear on restart.

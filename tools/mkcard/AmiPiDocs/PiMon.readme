@@ -1,0 +1,30 @@
+AmiPi Direct - PiMon
+====================
+
+Find out what is slowing down your Amiga
+Open AmiPi Apps and double-click PiMon. Let the desktop settle for a few
+seconds. Take the first readings before starting the application you want
+to check.
+
+1. Compare temperature and clock speed
+On the Raspberry Pi page, note the temperature and CPU clock. Start the
+application and repeat the readings while it is busy and again after you
+close it. A lower clock speed on an idle desktop is normal and does not by
+itself indicate overheating.
+
+2. Check which process is busy
+Open Processes and select Active. Watch the CPU column over several
+refreshes. Note any process that stays near the top. If DH0 or DH1 is
+busy, check for ongoing file transfers, disk reads or mounting activity.
+Let these finish before comparing readings. Do not stop a filesystem
+process.
+
+3. Save a report
+Open System and click Save report. Save the file to RAM: and copy it to a
+persistent volume before restarting. A restart clears RAM:. Include the
+board model, firmware version, application name and steps that led to the
+slowdown when reporting a problem.
+
+Missing readings
+If a sensor value is missing, record which other fields still work. An
+unavailable reading does not mean zero temperature or zero activity.

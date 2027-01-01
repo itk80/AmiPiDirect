@@ -1,0 +1,30 @@
+AmiPi Direct - PiBench
+======================
+
+Compare memory performance
+PiBench lets you repeat a set of tests. When comparing firmware versions,
+keep the same board, screen resolution and colour depth.
+
+1. Set the starting conditions
+Close games and CPU-intensive programs. Wait for startup and disk activity
+to finish. Check temperature and clock speed in PiMon. Open PiBench in
+AmiPi Apps.
+
+2. Run a short benchmark
+Select Quick. Record Seed, Iterations and Trials. Seed lets you reproduce
+the input data. Iterations controls the amount of repeated work in each
+trial. Trials determines how many samples to take. Click Run selection and
+wait for calibration and measurement to finish.
+
+3. Compare results
+Click Save JSONL and choose a new file, for example RAM:before.jsonl. Copy
+it to disk before restarting. Repeat the test after the change and save it
+under a different name. Compare Median for the same operation and unit.
+Higher throughput means more data transferred per second. For latency, a
+shorter time is better.
+
+If results vary widely
+Repeat the run with other applications idle. Check that temperature and
+clock speed are comparable. Exclude unavailable tests from comparisons. If
+you stop the benchmark early, the result file may contain only completed
+trials.

@@ -34,12 +34,14 @@
 #define SI(op) ((int32_t)(int16_t)(op))
 #define UI(op) ((op) & 0xffffu)
 
-struct pend { a64 *b, *check; uint32_t pc; struct ppc_link *l; };
+struct pend { a64 *b, *check; uint32_t pc; struct ppc_link *l; int self; };
 
 struct tr {
-    a64 *p;
-    uint32_t pc, mode;
+    a64 *p, *start;             /* where the next word goes, and the first of the block */
+    uint32_t pc, mode, first;   /* the instruction in hand, the mode, and the first of the block */
     int end, npend, fp;
+    int more;                   /* the branch in hand closes a copy of an unrolled loop that another follows */
+    a64 *out[2 * PPC_UNROLL]; int nout;         /* the ways out of the earlier copies, to be aimed behind the last */
     int kind;                   /* what PPC_FKIND holds: -1 not known, else 0 or PPC_FK_SINGLE */
     uint32_t arith;             /* FP registers that hold a result of arithmetic made in this block: no signalling NaN */
     int last;                   /* the D register whose value is still to be copied to PPC_FLAST, or -1 */
@@ -125,11 +127,18 @@ static void link_to(struct tr *t, uint32_t target, int check)
 {
     struct pend *q = &t->pend[t->npend++];
 
-    q->pc = target | t->mode; q->check = 0;
+    q->pc = target | t->mode; q->check = 0; q->self = 0;
     if (check) {                        /* a branch backwards: the place where events are looked at */
         E(a_ldrx(0, PPC_ST, OFF(events)));
         E(a_ldrx(1, PPC_ST, OFF(event_mask)));
         E(a_andx(0, 0, 1));
+        if (target == t->first) {       /* a loop of this block alone: straight to its start while nothing waits. The
+                                           branch behind it goes to the stub for good; the link gets a word of its
+                                           own there to aim (ppc_translate) */
+            E(a_cbzx(0, (int)(t->start - t->p)));
+            q->check = t->p; q->self = 1; E(a_b(0));
+            return;
+        }
         q->check = t->p; E(a_cbnzx(0, 0));
     }
     q->b = t->p; E(a_b(0));
@@ -164,6 +173,17 @@ static int ea_d(struct tr *t, uint32_t op)
     addimm(t, 0, a, SI(op));
     return 0;
 }
+/* The displacement left to the access itself where its instruction can carry it: one instruction instead of two.
+   The host adds in 64 bits, so the sum does not wrap at 4 GiB. Past the top, the MMU of the platform maps the page
+   the guest means (PPC_MMU.cpp: faults in the second 4 GiB are those of the first). Below zero, which takes a base
+   under 256, nothing can be mapped and the access is done by PPCDataAbortBody(). */
+static int ea_do(struct tr *t, uint32_t op, int size, int *off)
+{
+    *off = 0;
+    if (!RA(op) || !SI(op) || !a_memo_fits(SI(op), size)) return ea_d(t, op);
+    *off = SI(op);
+    return rs(t, RA(op), 0);
+}
 static int ea_x(struct tr *t, uint32_t op)
 {
     int a, b;
@@ -174,16 +194,26 @@ static int ea_x(struct tr *t, uint32_t op)
     return 0;
 }
 
+/* The update forms: rA becomes the address, after the access, so that one that faults leaves it alone. ea is rA's
+   own register, or scratch 0 for one kept in the state block; off is what the access added to it itself. */
+static void updated(struct tr *t, int g, int ea, int off)
+{
+    int r = ppc_gmap[g] < 0 ? ea : ppc_gmap[g];
+
+    addimm(t, r, ea, off);
+    if (ppc_gmap[g] < 0) E(a_str(r, PPC_ST, GPR(g)));
+}
+
 enum { M_W, M_B, M_H, M_HA, M_WBR, M_HBR };
-static void mem(struct tr *t, int kind, int store, int g, int ea, int update)
+static void mem(struct tr *t, int kind, int store, int g, int ea, int off, int update)
 {
     if (store) {
         int s = rs(t, g, 2);
 
         switch (kind) {
-        case M_W: E(a_str(s, ea, 0)); break;
-        case M_B: E(a_strb(s, ea, 0)); break;
-        case M_H: E(a_strh(s, ea, 0)); break;
+        case M_W: E(a_memo(0xb9000000, s, ea, off, 4)); break;
+        case M_B: E(a_memo(0x39000000, s, ea, off, 1)); break;
+        case M_H: E(a_memo(0x79000000, s, ea, off, 2)); break;
         case M_WBR: E(a_rev(4, s)); E(a_str(4, ea, 0)); break;
         default: E(a_rev16(4, s)); E(a_strh(4, ea, 0)); break;
         }
@@ -191,19 +221,16 @@ static void mem(struct tr *t, int kind, int store, int g, int ea, int update)
         int d = rd(g);
 
         switch (kind) {
-        case M_W: E(a_ldr(d, ea, 0)); break;
-        case M_B: E(a_ldrb(d, ea, 0)); break;
-        case M_H: E(a_ldrh(d, ea, 0)); break;
-        case M_HA: E(a_ldrsh(d, ea, 0)); break;
+        case M_W: E(a_memo(0xb9400000, d, ea, off, 4)); break;
+        case M_B: E(a_memo(0x39400000, d, ea, off, 1)); break;
+        case M_H: E(a_memo(0x79400000, d, ea, off, 2)); break;
+        case M_HA: E(a_memo(0x79c00000, d, ea, off, 2)); break;
         case M_WBR: E(a_ldr(d, ea, 0)); E(a_rev(d, d)); break;
         default: E(a_ldrh(d, ea, 0)); E(a_rev16(d, d)); break;
         }
         wd(t, g, d);
     }
-    if (update >= 0) {
-        if (ppc_gmap[update] < 0) E(a_str(ea, PPC_ST, GPR(update)));
-        else if (ppc_gmap[update] != ea) E(a_mov(ppc_gmap[update], ea));
-    }
+    if (update >= 0) updated(t, update, ea, off);
 }
 
 /* lswi and stswi: 1 to 32 bytes, four to a register from rT on, the last register filled from the top */
@@ -372,13 +399,13 @@ static int op31(struct tr *t, uint32_t op)
         int kind = xo == 23 || xo == 55 || xo == 151 || xo == 183 ? M_W
                  : xo == 87 || xo == 119 || xo == 215 || xo == 247 ? M_B : xo == 343 || xo == 375 ? M_HA : M_H;
 
-        mem(t, kind, store, RT(op), ea_x(t, op), xo & 0x20 ? RA(op) : -1);
+        mem(t, kind, store, RT(op), ea_x(t, op), 0, xo & 0x20 ? RA(op) : -1);
         return 1;
     }
-    case 534: mem(t, M_WBR, 0, RT(op), ea_x(t, op), -1); return 1;     /* lwbrx */
-    case 790: mem(t, M_HBR, 0, RT(op), ea_x(t, op), -1); return 1;     /* lhbrx */
-    case 662: mem(t, M_WBR, 1, RT(op), ea_x(t, op), -1); return 1;     /* stwbrx */
-    case 918: mem(t, M_HBR, 1, RT(op), ea_x(t, op), -1); return 1;     /* sthbrx */
+    case 534: mem(t, M_WBR, 0, RT(op), ea_x(t, op), 0, -1); return 1;     /* lwbrx */
+    case 790: mem(t, M_HBR, 0, RT(op), ea_x(t, op), 0, -1); return 1;     /* lhbrx */
+    case 662: mem(t, M_WBR, 1, RT(op), ea_x(t, op), 0, -1); return 1;     /* stwbrx */
+    case 918: mem(t, M_HBR, 1, RT(op), ea_x(t, op), 0, -1); return 1;     /* sthbrx */
     case 20: {                                          /* lwarx */
         a64 *ok;
 
@@ -412,6 +439,10 @@ static int op31(struct tr *t, uint32_t op)
     case 1014:                                          /* dcbz: 32 bytes */
         a = ea_x(t, op);
         logi(t, L_AND, 0, a, 0xffffffe0);
+#if defined(PPC_A72_DCBZ_HINT)
+        /* A72 streaming writes. Hint only, never replace either zero store. */
+        E(0xf9800010u | ((512u / 8) << 10)); /* prfm pstl1keep, [x0,#512] */
+#endif
         E(a_stpx(A_ZR, A_ZR, 0, 0)); E(a_stpx(A_ZR, A_ZR, 0, 16));
         return 1;
     /* Limit: dcbst and dcbf write nothing back. The firmware cleans the caches itself for what it gives to a device; a
@@ -613,7 +644,7 @@ static void fp_rc(struct tr *t, uint32_t op)            /* a record form: CR1 fr
 }
 
 enum { FM_LFS, FM_LFD, FM_STFS, FM_STFD, FM_STFIWX };
-static void fp_mem(struct tr *t, int kind, int f, int ea, int update)
+static void fp_mem(struct tr *t, int kind, int f, int ea, int off, int update)
 {
     a64 *at, *at2;
     int r;
@@ -623,22 +654,22 @@ static void fp_mem(struct tr *t, int kind, int f, int ea, int update)
     switch (kind) {
     case FM_LFD:
         t->arith &= ~(1u << f);
-        E(a_ldrx(4, ea, 0));
+        E(a_memo(0xf9400000, 4, ea, off, 8));
         if (ppc_fmap[f] < 0) E(a_strx(4, PPC_ST, FPR(f)));
         else E(a_fmov_dx(ppc_fmap[f], 4));
         break;
     case FM_STFD:
         if (ppc_fmap[f] < 0) E(a_ldrx(4, PPC_ST, FPR(f)));
         else E(a_fmov_xd(4, ppc_fmap[f]));
-        E(a_strx(4, ea, 0));
+        E(a_memo(0xf9000000, 4, ea, off, 8));
         break;
     case FM_STFIWX:
         E(a_fmov_xd(4, fs(t, f, 3)));
-        E(a_str(4, ea, 0));
+        E(a_memo(0xb9000000, 4, ea, off, 4));
         break;
     case FM_LFS:                        /* the bits widened, not converted: a signalling NaN stays one */
         r = fd(f); t->arith &= ~(1u << f);
-        E(a_ldr(3, ea, 0));
+        E(a_memo(0xb9400000, 3, ea, off, 4));
         E(a_ubfx(4, 3, 23, 8)); E(a_cmpi(4, 255));
         at = t->p; E(a_bcond(A_EQ, 0));
         E(a_fmov_sw(0, 3)); E(a_fcvt_ds(r, 0));
@@ -663,13 +694,10 @@ static void fp_mem(struct tr *t, int kind, int f, int ea, int update)
         E(a_movz(1, 926, 0)); E(a_sub(1, 1, 5)); E(a_lsrvx(2, 2, 1));
         E(a_orr(4, 4, 2));
         aim(t, at); aim(t, at2);
-        E(a_str(4, ea, 0));
+        E(a_memo(0xb9000000, 4, ea, off, 4));
         break;
     }
-    if (update >= 0) {
-        if (ppc_gmap[update] < 0) E(a_str(ea, PPC_ST, GPR(update)));
-        else if (ppc_gmap[update] != ea) E(a_mov(ppc_gmap[update], ea));
-    }
+    if (update >= 0) updated(t, update, ea, off);
 }
 
 static int fp31(struct tr *t, uint32_t op)              /* the indexed loads and stores */
@@ -685,7 +713,7 @@ static int fp31(struct tr *t, uint32_t op)              /* the indexed loads and
     default: return 0;
     }
     fp_on(t);
-    fp_mem(t, kind, RT(op), ea_x(t, op), kind != FM_STFIWX && (op & 0x40) ? RA(op) : -1);
+    fp_mem(t, kind, RT(op), ea_x(t, op), 0, kind != FM_STFIWX && (op & 0x40) ? RA(op) : -1);
     return 1;
 }
 
@@ -916,6 +944,21 @@ static int one(struct tr *t, uint32_t op)
         target = (op & 2 ? 0 : t->pc) + (uint32_t)(SI(op) & ~3);
         if (op & 1) imm(t, PPC_LR, t->pc + 4);
         sk = cond(t, RT(op), RA(op));
+        if (t->more) {                                  /* an unrolled loop: taken, on into the next copy */
+            for (int i = 0; i < sk.n; i++) t->out[t->nout++] = sk.at[i];
+#if PPC_UNROLL > 1
+            /* A taken back edge is an event boundary even between copies.
+               Never give this exit to pb_link: it could target this very block. */
+            E(a_ldrx(0, PPC_ST, OFF(events)));
+            E(a_ldrx(1, PPC_ST, OFF(event_mask)));
+            E(a_andx(0, 0, 1));
+            a64 *skip = t->p;
+            E(a_b(0));
+            exit_with(t, PPC_EXIT_EVENT, target);
+            pb_put(skip, a_cbzx(0, (int)(t->p - skip)));
+#endif
+            return 1;
+        }
         link_to(t, target, target <= t->pc);
         skip_here(t, sk);
         if (!sk.n) t->end = 1;
@@ -971,15 +1014,22 @@ static int one(struct tr *t, uint32_t op)
     case 40: case 41: case 42: case 43: case 44: case 45: {
         int n = (int)(op >> 26) - 32, store = n == 4 || n == 5 || n == 6 || n == 7 || n == 12 || n == 13;
 
-        mem(t, memkind[n >> 1], store, RT(op), ea_d(t, op), n & 1 ? RA(op) : -1);
+        static const signed char bytes[] = { 4, 1, 4, 1, 2, 2, 2 };
+        int off = 0, ea;
+
+        /* a load with update into its own base is an invalid form: as before, the address wins */
+        ea = (n & 1) && !store && RT(op) == RA(op) ? ea_d(t, op) : ea_do(t, op, bytes[n >> 1], &off);
+
+        mem(t, memkind[n >> 1], store, RT(op), ea, off, n & 1 ? RA(op) : -1);
         return 1;
     }
     case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: {       /* lfs to stfdu */
         static const signed char kind[] = { FM_LFS, FM_LFD, FM_STFS, FM_STFD };
-        int n = (int)(op >> 26) - 48;
+        int n = (int)(op >> 26) - 48, off = 0, ea;
 
         fp_on(t);
-        fp_mem(t, kind[n >> 1], RT(op), ea_d(t, op), n & 1 ? RA(op) : -1);
+        ea = ea_do(t, op, n & 2 ? 8 : 4, &off);
+        fp_mem(t, kind[n >> 1], RT(op), ea, off, n & 1 ? RA(op) : -1);
         return 1;
     }
     case 59: case 63:
@@ -1001,22 +1051,47 @@ to_ra:
     return 1;
 }
 
+
+/* A conditional branch back to the first instruction of the block, which is then a loop of this block alone */
+static int closes(const struct tr *t, uint32_t op)
+{
+    return (op >> 26) == 16 && !(op & 3) && (~op & 0x02800000)          /* bc, relative, not linking, with a test */
+        && t->pc + (uint32_t)(SI(op) & ~3) == t->first;
+}
+
 struct ppc_block *ppc_translate(uint32_t key)
 {
     static struct tr tr;
     struct tr *t = &tr;
     struct ppc_block *b;
     a64 *start = pb_region.p;
-    uint32_t op, pc = key & ~3u, n = 0;
+    uint32_t op, pc = key & ~3u, n = 0, m = 0, loop = 0;        /* m translations of n instructions */
 
-    t->p = start; t->pc = pc; t->mode = key & 3; t->end = t->npend = t->fp = 0; t->kind = -1; t->arith = 0; t->last = -1;
+    t->p = t->start = start; t->pc = t->first = pc; t->mode = key & 3; t->end = t->npend = t->fp = 0; t->kind = -1; t->arith = 0; t->last = -1;
+    t->more = t->nout = 0;
     do {
-        t->starts[n++] = (uint16_t)(t->p - start);
+        t->starts[m++] = (uint16_t)(t->p - start); n++;
         op = ppc_plat_fetch(t->pc);
 #if PPC_COUNTERS
         t->ops[n - 1] = op;
 #endif
         if (!plain(op)) fp_last(t);
+        /* A short loop is translated PPC_UNROLL times in a row: each taken back edge checks events, and a turn
+           ends in a branch not taken. Each copy is the translation of the same instructions at the same addresses, so
+           what the translator knows of the floating-point state carries on from one into the next. */
+        if (PPC_UNROLL > 1 && !loop && n <= PPC_UNROLL_INSNS && m + (PPC_UNROLL - 1) * n <= PPC_BLOCK_INSNS && closes(t, op)) {
+            loop = n;
+            for (int c = PPC_UNROLL - 1; c; c--) {
+                t->more = 1; one(t, op); t->more = 0;   /* the closing branch only: others in the loop are as ever */
+                for (uint32_t i = 0; i < n; i++) {
+                    t->pc = pc + 4 * i;
+                    t->starts[m++] = (uint16_t)(t->p - start);
+                    op = ppc_plat_fetch(t->pc);
+                    if (!plain(op)) fp_last(t);
+                    if (i < n - 1) one(t, op);
+                }
+            }
+        }
         if (!one(t, op)) {                              /* out, with the word: the platform does it */
             fp_last(t);
             imm(t, 1, op);
@@ -1024,8 +1099,17 @@ struct ppc_block *ppc_translate(uint32_t key)
             exit_with(t, PPC_EXIT_SYSTEM, t->pc);
             t->end = 1;
         }
+        /* the last closing branch of an unrolled loop is done: here is where the earlier copies leave the loop. What
+           is known of the floating-point registers is what the last copy left, and they did fewer turns */
+        if (t->nout) { t->kind = -1; t->arith = 0; }
+        for (; t->nout; t->nout--) pb_put(t->out[t->nout - 1], pb_get(t->out[t->nout - 1]) | (a64)(t->p - t->out[t->nout - 1]) << 5);
         t->pc += 4;
-    } while (!t->end && n < PPC_BLOCK_INSNS && (t->pc & 0xfff));
+#if PPC_UNROLL > 1 && defined(PPC_SPLIT_TAIL) && PPC_SPLIT_TAIL
+        /* Keep the continuation independent of which copy exited. The
+           normal fall-through link below can still chain to the next block. */
+        if (loop) break;
+#endif
+    } while (!t->end && m < PPC_BLOCK_INSNS && (t->pc & 0xfff));
     if (!t->end) { fp_last(t); link_to(t, t->pc, 0); }
 
     b = pb_add(key, t->pc - pc, pb_exec(start));
@@ -1034,19 +1118,24 @@ struct ppc_block *ppc_translate(uint32_t key)
 #endif
     for (int i = 0; i < t->npend; i++) {                /* each way out: a stub that asks for its target */
         struct pend *q = &t->pend[i];
-        struct ppc_link *l = q->l = pb_link_new(q->b, t->p, q->pc);
+        struct ppc_link *l = q->l = pb_link_new(q->self ? t->p + 4 : q->b, t->p, q->pc);
 
-        pb_put(q->b, a_b((int)(t->p - q->b)));
-        if (q->check) pb_put(q->check, a_cbnzx(0, (int)(t->p - q->check)));
+        if (q->self) pb_put(q->check, a_b((int)(t->p - q->check)));
+        else {
+            pb_put(q->b, a_b((int)(t->p - q->b)));
+            if (q->check) pb_put(q->check, a_cbnzx(0, (int)(t->p - q->check)));
+        }
         E(a_ldrx_lit(1, 2));
         E(a_b((int)(ppc_stubs.exit_link - pb_exec(t->p))));
         memcpy(t->p, &l, sizeof l);
         t->p += 2;
+        if (q->self) E(a_b(-4));                        /* never run: the word the link aims */
     }
     b->words = (uint32_t)(t->p - start);
     b->starts = (uint16_t *)t->p;                       /* kept behind the code, for ppc_locate() */
-    memcpy(t->p, t->starts, 2 * n);
-    t->p += (n + 1) / 2;
+    memcpy(t->p, t->starts, 2 * m);
+    t->p += (m + 1) / 2;
+    if (loop) { b->loop = (uint8_t)loop; b->copies = PPC_UNROLL; }
 #if PPC_COUNTERS
     b->ops = (uint32_t *)t->p;
     memcpy(t->p, t->ops, 4 * n);

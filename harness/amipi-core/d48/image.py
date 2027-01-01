@@ -80,6 +80,8 @@ def pack(core):
         raise ValueError('wrong Mesa payload')
     image = bytearray(core.ljust(MESA-BASE, b'\0') + mesa)
     struct.pack_into('<Q', image, 16, len(image))
+    import runpy
+    image=runpy.run_path(str(Path(__file__).resolve().parents[1]/'hdd/fw-id.py'))['stamp'](image)
     packed = gzip.compress(image, compresslevel=9, mtime=0)
     if gzip.decompress(packed) != image:
         raise ValueError('gzip verification failed')
@@ -93,10 +95,15 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['test']:
         test(data)
         image = Path('AmiPiDirect.img').read_bytes()
+        import runpy
+        check=bytearray(data[3].ljust(MESA-BASE,b'\0')+Path('/inputs/mesa.tar').read_bytes())
+        struct.pack_into('<Q',check,16,len(check))
+        if image!=runpy.run_path(str(Path(__file__).resolve().parents[1]/'hdd/fw-id.py'))['stamp'](check):
+            raise ValueError('firmware stamp')
         if (gzip.decompress(Path('AmiPiDirect.gz').read_bytes()) != image or
             int.from_bytes(image[16:24], 'little') != len(image) or
             image[MESA-BASE:] != Path('/inputs/mesa.tar').read_bytes() or
-            image[:16] != data[3][:16] or image[24:len(data[3])] != data[3][24:]):
+            image[:16] != data[3][:16]):
             raise ValueError('image round trip')
     else:
         pack(data[3])

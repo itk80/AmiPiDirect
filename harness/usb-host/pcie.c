@@ -29,6 +29,14 @@ int main(void)
     assert(m.reg[0x188/4]==0 && m.reg[0x8004/4]==0x406);
     puts("PASS PCIe reset/link, 3 GiB DT range rounded to 4 GiB hardware aperture, windows and VL805 BAR");
     puts("PASS firmware notify LE tag 0x30058, bus 1:0.0, low buffer, before bus mastering");
+    struct UsbRange small={0,0,0x400000}, bar={0x1000000,UINT64_C(0x601000000),0x1000000};
+    memset(&m,0,sizeof(m)); m.reg[0x8010/4]=4; m.expected_bar=0x1000004;
+    assert(!usbPcieInit(&p,&io,&small,&bar,b,0x1000));
+    assert(p.xhci_physical==bar.cpu && p.xhci_bytes==4096 && m.notifications==1);
+    assert(m.reg[0x4034/4]==7 && m.reg[0x4070/4]==0x01f00100);
+    assert(!usbDmaTranslate(&p.inbound,0x200000,0x200000,&bus) && bus==0x200000);
+    assert(usbDmaTranslate(&p.inbound,0x3fffff,2,&bus)==USB_RANGE);
+    puts("PASS Direct Pi 4B DMA bounds and VL805 window");
     for(unsigned fault=0;fault<4;fault++) {
         memset(&m,0,sizeof(m));m.reg[0x8010/4]=4;
         if(fault==0) { m.link_down=1; }

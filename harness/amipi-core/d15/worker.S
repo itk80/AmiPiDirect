@@ -18,6 +18,15 @@ worker:
     b.ne 2f
     mrs x0,s3_1_c15_c2_0
     orr x0,x0,#1<<32
+#ifdef CM4_MESA
+    /* 0.4.1 load/store ordering workaround on the ARM GL host only. */
+    mrs x1,mpidr_el1
+    and x1,x1,#255
+    cmp x1,#3
+    b.ne 7f
+    orr x0,x0,#1<<55
+7:
+#endif
     msr s3_1_c15_c2_0,x0
     isb
 #else

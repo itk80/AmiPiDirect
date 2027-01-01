@@ -3,7 +3,7 @@
     PiMon for AmigaOS 4: a window about the Raspberry Pi and the firmware behind the PiStorm, read from the monitor port
     of the firmware (0x00f70400, see MonitorPort() in the firmware), with two more pages: the AmigaOS tasks (CPU share
     sampled 50 times a second, stack, Break, Kill, priority) and the system (versions, drivers, loaded libraries).
-    This is the AmiPi Direct version. Its firmware fills registers 0-9, 12, 13 and 16-31 of the port. What it does not
+    This is the AmiPi Direct version. Its firmware fills registers 0-9, 12, 13 and 16-31, plus 10-11 on CM4 with Mesa of the port. What it does not
     report (stopped cores, bus accesses, release, Paula clock, log of the run before) is shown as not reported.
     COMPACT: the title bar only; ONCE: one printout; TASKS: the tasks printed; REPORT: a file for a problem report.
 */
@@ -106,6 +106,9 @@ static void format(struct Line line[LINES], const uint32_t reg[32], uint32_t bus
         if (flags & 0x80000) p = text(p, " temperature limit");
     }
 
+    if (!reg[4] && !reg[5]) text(line[2].value, "not reported");
+    if (!reg[6]) text(line[3].value, "not reported");
+    if (!reg[1] && !flags) text(line[4].value, "no sample yet");
     p = line[5].value;
     if (up >= 86400) { p = number(p, up / 86400, 1); p = text(p, " d "); }
     p = number(p, up % 86400 / 3600, 1); p = text(p, " h "); p = number(p, up % 3600 / 60, 2); p = text(p, " min ");
@@ -288,17 +291,30 @@ static int link_of(int have, uint32_t status, uint32_t cable)
     return cable & 1 ? 0 : -1;
 }
 
+/* Unsigned deltas handle both counter and tick wrap. Ignore clock jumps. */
+static uint32_t access_rate(uint32_t cycles, uint32_t previous, uint32_t elapsed, uint32_t hz)
+{
+    if (!elapsed || elapsed > 10 * hz) return 0;
+    return ((uint64_t)(cycles - previous) * hz + elapsed / 2) / elapsed;
+}
 #ifdef PIMON_TEST
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 int main(void)
 {
+    assert(access_rate(1200, 0, 60, 50) == 1000);
+    assert(access_rate(4, 0xfffffffeu, 50, 50) == 6);
+    assert(!access_rate(4, 0, 0, 50) && !access_rate(4, 0, 0xffffffffu, 50));
     struct Line l[LINES];
     uint32_t reg[32] = { 0x41504d4e, 7, 48349, 0x50005, 1500000000, 1500398464, 862500, 0xc03141, 3725, 3, 0, 0 };
     reg[16] = 0x24564552; reg[17] = 0x3a20456d; reg[18] = 0x75363820; reg[19] = 0x31000000;
     assert(arguments("  \n", 3) == 0 && arguments(" ONce\n", 6) == 1 && arguments("once a", 6) == -1);
     reg[10] = CORES_REPORTED; reg[11] = 1;
+    const uint32_t absent[32] = {0};
+    format(l, absent, 0, 0);
+    assert(!strcmp(l[2].value,"not reported") && !strcmp(l[3].value,"not reported"));
+    assert(!strcmp(l[4].value,"no sample yet"));
     format(l, reg, 1234, 0);
     assert(!strcmp(l[0].value, "Compute Module 4, 4 GB, rev 1.1 (00c03141)"));
     assert(!strcmp(l[1].value, "48.3 C"));
@@ -440,14 +456,15 @@ static void take_network(struct ExecIFace *e, struct Line line[LINES], const uin
     if (base) e->CloseLibrary(e, base);
 }
 
-static void sample(uint32_t reg[32], uint32_t *rate)
+static void sample(struct DOSIFace *d, uint32_t reg[32], uint32_t *rate)
 {
-    static uint32_t bus, at;
-
+    static uint32_t bus, at, valid;
+    struct DateStamp stamp;
     for (int i = 0; i < 32; i++) reg[i] = port[i];
-    *rate = at && reg[8] > at ? (reg[11] - bus) / (reg[8] - at) : 0;
-    if (reg[8] != at) { bus = reg[11]; at = reg[8]; }
-    port[1] = 1;
+    d->DateStamp(d, &stamp);
+    uint32_t now = ((uint32_t)stamp.ds_Days * 1440 + stamp.ds_Minute) * (60 * TICKS_PER_SECOND) + stamp.ds_Tick;
+    *rate = valid ? access_rate(reg[11], bus, now - at, TICKS_PER_SECOND) : 0;
+    bus = reg[11]; at = now; valid = 1;
 }
 
 static int length(const char *s) { int n = 0; while (s[n]) n++; return n; }
@@ -476,7 +493,7 @@ static int small(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFace 
 
     port[1] = 1;
     d->Delay(d, 35);
-    sample(reg, &rate);
+    sample(d, reg, &rate);
     compact(title[0], reg, 1);
     struct TagItem tags[] = {
         { WA_PubScreen, (uint32_t)screen }, { WA_Title, (uint32_t)title[0] },
@@ -492,7 +509,7 @@ static int small(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFace 
     while (!wait(e, d, win)) {
         char *next = title[slot ^ 1];
         int i = 0;
-        sample(reg, &rate);
+        sample(d, reg, &rate);
         compact(next, reg, 1);
         while (next[i] && next[i] == title[slot][i]) i++;
         if (next[i] == title[slot][i]) continue;
@@ -625,7 +642,7 @@ static struct {
     char exec_v[72], wb_v[16], cpu[64], cpu_mhz[16], rel[32], fw[WIDTH], board[WIDTH], paula[24];
     uint32_t fast_total, fast_free, chip_total, chip_free;
 } si;
-static const char *const driver_names[5] = { "amigappc-sd.device", "amigappc-usb.device", "amigappc-net.device",
+static const char *const driver_names[5] = { "amigappc-sd.device", "amigappc-usb.device", "amigappc-ethernet.device",
                                              "AmigaPPCRTG.card", "W3D_AmigaPPC.library" };
 static char driver_ver[5][16];
 #define LIBS 160
@@ -933,14 +950,20 @@ static void draw_pi(const uint32_t reg[32], const struct Line line[LINES], uint3
         } else if (i == 1) {
             p = number(v, (reg[4] + 500000) / 1000000, 1); text(p, " MHz");
             p = text(s, "measured "); p = number(p, (reg[5] + 500000) / 1000000, 1); text(p, " MHz");
+            if (!reg[4] && !reg[5]) { text(v, "n/a"); text(s, "not reported"); }
             put(tx, y + 10, "CPU CLOCK", f_small, C_MUTED, 1, 0);
         } else if (i == 2) {
             p = number(v, reg[6] / 1000000, 1); *p++ = '.'; p = number(p, reg[6] % 1000000 / 1000, 3); text(p, " V");
             p = number(s, (256u << ((reg[7] >> 20) & 7)) / 1024, 1); p = text(p, " GB RAM \267 rev 1."); number(p, reg[7] & 15, 1);
+            if (!reg[6]) { text(v, "n/a"); text(s, "not reported"); }
             put(tx, y + 10, "CORE VOLTAGE", f_small, C_MUTED, 1, 0);
         } else {
             const int bad = reg[3] & 15;
             put(tx, y + 10, "POWER", f_small, C_MUTED, 1, 0);
+            if (!reg[1] && !reg[3]) {
+                put(tx, y + 14 + sh, "no sample", f_big, C_MUTED, 1, tw - 40);
+                continue;
+            }
             box(tx, y + 14 + sh + (bh - 12) / 2, 12, 12, bad ? C_RED : C_GREEN);
             put(tx + 20, y + 14 + sh, bad ? (reg[3] & 1 ? "under-voltage" : "throttled") : "good", f_big, bad ? C_RED : C_TEXT, 1, tw - 40);
             text(s, reg[3] & 0xf0000 ? "throttled earlier since start" : "no throttling since start");
@@ -1017,8 +1040,11 @@ static void draw_pi(const uint32_t reg[32], const struct Line line[LINES], uint3
                     p = number(l, load_pm / 10, 1); text(p, " %");
                     put_right(x + tw - 12, y + 10, l, f_mono, C_TEXT, 1);
                 } else if (reg[10] & CORES_REPORTED) put_right(x + tw - 12, y + 12, stopped ? "stopped" : "running", f_small, stopped ? C_RED : C_GREEN_T, 1);
-                put(x + 12, y + 14 + fh, roles[c][0], f_small, C_MUTED, 0, tw - 24);
-                if (roles[c][1][0]) put(x + 12, y + 17 + fh + sh, roles[c][1], f_small, C_MUTED, 0, tw - 24);
+                const int cm4 = ((reg[7] >> 4) & 255) == 0x14;
+                const char *role = cm4 && c == 0 ? "Bus, USB, Ethernet," : cm4 && c == 2 ? "HDMI scanout" : cm4 && c == 3 ? "OpenGL (Mesa)" : roles[c][0];
+                const char *detail = cm4 && c == 0 ? "SD, remote console" : cm4 ? "" : roles[c][1];
+                put(x + 12, y + 14 + fh, role, f_small, C_MUTED, 0, tw - 24);
+                if (detail[0]) put(x + 12, y + 17 + fh + sh, detail, f_small, C_MUTED, 0, tw - 24);
                 if (c == PPC_CORE) bar(x + 12, y + cores_h - 14, tw - 24, 6, load_pm, C_BLUE, C_TRACK);
             }
             y += cores_h + gap;
@@ -1085,7 +1111,7 @@ static void draw_processes(void)
             }
             box(bx, y + fh + 6, (int)((uint64_t)lw * rest / 1000), 10, C_BLUE3);
         }
-        put(content_x, y + fh + 22, "All AmigaOS tasks run on Raspberry Pi core 3 \267 sampled 50 times a second", f_small, C_MUTED, 0, lw);
+        put(content_x, y + fh + 22, "All AmigaOS tasks run on Raspberry Pi core 1 \267 sampled 50 times a second", f_small, C_MUTED, 0, lw);
         put(content_x + content_w - sw, y, "Search", f_small, C_MUTED, 1, 0);
         {
             const int fy = y + sh + 4, fhh = fh + 10;
@@ -1345,7 +1371,7 @@ static int monitor(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFac
     H = 46 * f_ui->tf_YSize; if (H < 640) H = 640; if (H > scr->Height - scr->BarHeight - 60) H = scr->Height - scr->BarHeight - 60;
     {
         struct TagItem tags[] = {
-            { WA_PubScreen, (uint32_t)scr }, { WA_Title, (uint32_t)"PiMon" },
+            { WA_PubScreen, (uint32_t)scr }, { WA_Title, (uint32_t)"PiMon 2.3" },
             { WA_InnerWidth, W }, { WA_InnerHeight, H },
             { WA_Left, 40 }, { WA_Top, scr->BarHeight + 16 }, { WA_Activate, 1 }, { WA_ReportMouse, 1 },
             { WA_DragBar, 1 }, { WA_CloseGadget, 1 }, { WA_DepthGadget, 1 }, { WA_SmartRefresh, 1 }, { WA_RMBTrap, 1 },
@@ -1371,7 +1397,7 @@ static int monitor(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFac
     sampler_start();
     port[1] = 1;
     d->Delay(d, 35);
-    sample(reg, &rate);
+    sample(d, reg, &rate);
     format(line, reg, rate, 1);
     take_network(e, line, reg);
     if (reg[1]) remember(reg[2]);
@@ -1405,7 +1431,7 @@ static int monitor(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFac
             } else if (cls == IDCMP_INTUITICKS) {
                 if (++tick >= 20) {                   /* every two seconds */
                     tick = 0;
-                    sample(reg, &rate);
+                    sample(d, reg, &rate);
                     format(line, reg, rate, 1);
                     take_network(e, line, reg);
                     if (reg[1]) remember(reg[2]);
@@ -1416,9 +1442,11 @@ static int monitor(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFac
                         p = text(p, model(reg[7]));
                         p = text(p, "   ");
                         p = text(p, line[1].value);
-                        p = text(p, " \267 ");
-                        p = number(p, (reg[4] + 500000) / 1000000, 1);
-                        text(p, " MHz");
+                        if (reg[4]) {
+                            p = text(p, " \267 ");
+                            p = number(p, (reg[4] + 500000) / 1000000, 1);
+                            text(p, " MHz");
+                        }
                         in->SetWindowTitles(in, win, title, (const char *)-1);
                     }
                     dirty = 1;
@@ -1533,7 +1561,7 @@ static int print_tasks(struct ExecIFace *e, struct DOSIFace *d)
 static int write_report(struct DOSIFace *d, const char *name)
 {
     static const char *const versions[] = {
-        "Version >>\"%s\" FULL", "Version >>\"%s\" amigappc-sd.device FULL", "Version >>\"%s\" amigappc-net.device FULL", 0
+        "Version >>\"%s\" FULL", "Version >>\"%s\" amigappc-sd.device FULL", "Version >>\"%s\" DEVS:Networks/amigappc-ethernet.device FILE FULL", 0
     };
     struct Line line[LINES];
     uint32_t reg[32], rate;
@@ -1541,9 +1569,9 @@ static int write_report(struct DOSIFace *d, const char *name)
     BPTR file = d->Open(d, name, MODE_NEWFILE);
 
     if (!file) return 20;
-    sample(reg, &rate);
+    sample(d, reg, &rate);
     d->Delay(d, 60);
-    sample(reg, &rate);
+    sample(d, reg, &rate);
     format(line, reg, rate, 0);
     take_network(IE, line, reg);
     d->FPuts(d, file, "AmiPi Direct report. It holds the firmware log; read it before you post it.\n\n");
@@ -1582,7 +1610,7 @@ static int write_report(struct DOSIFace *d, const char *name)
     return 0;
 }
 
-static const char version[] __attribute__((used)) = "$VER: PiMon 2.0 (29.12.2026)";
+static const char version[] __attribute__((used)) = "$VER: PiMon 2.3 (01.01.2027)";
 
 int _start(char *args, int arg_length, struct ExecBase *sys)
 {
@@ -1619,9 +1647,9 @@ int _start(char *args, int arg_length, struct ExecBase *sys)
         } else if (mode == 1) {
             struct Line line[LINES];
             uint32_t reg[32], rate;
-            sample(reg, &rate);                     /* asks for a sample and notes the bus count */
+            sample(d, reg, &rate);                     /* asks for a sample and notes the bus count */
             d->Delay(d, 60);                        /* the firmware samples at most twice a second */
-            sample(reg, &rate);
+            sample(d, reg, &rate);
             format(line, reg, rate, 0);
             take_network(e, line, reg);
             for (int i = 0; i < LINES; i++) {

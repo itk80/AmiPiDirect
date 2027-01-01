@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* Optional AmigaOS 4 resident extension for the integrated 53.5 driver.
+/* Optional AmigaOS 4 resident extension for the integrated 53.5/53.6 driver.
  * The public Exec method stays installed until reboot. Never unload its code. */
 #include <dos/dos.h>
 #include <exec/execbase.h>
@@ -145,7 +145,7 @@ int _start(char *args, int length, struct ExecBase *sys)
     struct GraphicsIFace *g=gfx ? (void *)exec->GetInterface(exec,gfx,"main",1,0) : 0;
     struct card_base *b=(void *)card;
     int rc=20;
-    if (!g || !card || card->lib_Version!=53 || card->lib_Revision!=5 ||
+    if (!g || !card || card->lib_Version!=53 || (card->lib_Revision!=5 && card->lib_Revision!=6) ||
         card->lib_PosSize<sizeof(*b) || b->exec!=exec || !b->owner ||
         b->owner->CardBase!=(struct CardBase *)card || !b->owner->MemoryBase ||
         b->owner->MemorySize!=16*1024*1024) goto fail;

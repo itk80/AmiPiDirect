@@ -14,9 +14,17 @@
 #include "host_attrs.h"
 #include "tlsf.h"
 #include "user_host.h"
+#include "user_session.h"
+#include "user_play.h"
+#include "user_saves.h"
+#include "user_pages.h"
 #undef USER_HOST_AT
 #undef USER_ZONE_AT
+#ifdef CM4_MESA
+#define USER_HOST_AT 0x00600000ull /* low mailbox below 6 MiB */
+#else
 #define USER_HOST_AT 0x00400000ull
+#endif
 #define USER_ZONE_AT 0x7c000000ull
 #ifdef BCM2712
 #include "ppc_platform.h"
@@ -33,25 +41,38 @@
     the rest are the files the program sees, read-only, at the paths they have in the archive. With an archive the
     program may be dynamic: its interpreter (ld.so) and libraries are loaded from the archive as on Linux.
 
-    The program owns one block of memory (USER_HOST_MB megabytes, given by the caller, a multiple of 2 MiB in place and size), mapped at the address its kind is linked at. Inside a system call the
-    firmware runs on its own tree again (its devices are mapped there) and reaches the program's memory through
-    the firmware's view of that block.
+    The program owns one block of memory (given by the caller, a multiple of 2 MiB in place and size), mapped at the
+    address its kind is linked at. Inside a system call the firmware runs on its own tree again (its devices are
+    mapped there) and reaches the program's memory through the firmware's view of that block.
 
-    Limit: one program, one thread, no interrupts while it runs, the block is all the memory it gets and mmap does
-    not take memory back.
+    Programs are kept by kind (user_host.h), each with a block and a translation tree of its own; the block's size
+    belongs to the program, so every limit below (image, heap, mmap, stack, the program's addresses) is that
+    program's. One of them runs at a time.
+
+    Limit: one program at a time, one thread, no interrupts while it runs (so it is stopped, and the core's other
+    work is done, only inside its system calls), the block is all the memory it gets and mmap does not take memory
+    back.
+
+    Memory on demand (user_pages.h, W3g): a program kept that way has its block as address space only, and a pool
+    of memory smaller than the block. A unit of 64 KiB leaves the pool when the program first touches it (its abort
+    comes here) or when the firmware does (at() below), cleared then, and goes back when the run is over. The
+    firmware reaches such a block through the view the platform keeps for it, in one piece like the block itself.
 */
 
 #define USER_BASE   0x00400000ull
-#define USER_SIZE   ((uint64_t)USER_HOST_MB << 20)
+#define USER_SIZE   (user.size)        /* of the program that runs */
 #define USER_STACK  0x800000ull     /* the last 8 MiB of the block, as much as Linux gives by default */
 #define PHYS_VIEW   0xffffff9000000000ull   /* where the firmware sees all physical memory */
-#define USER_ASID   0x20            /* the PPC core has 1 to 4 */
+#define USER_ASID   0x20            /* and one more for each kind of program; the PPC core has 1 to 4 */
 #if PI5_WATCH_HOST && !PI5_V3D
 /* The console over the network asks the firmware's own GPU driver for these two; a build with the host has none */
 void pi5_watch_comp(uint32_t *out) { for (int i = 0; i < 7; i++) out[i] = 0; }
 unsigned pi5_watch_gpu(void) { return 0; }
 #endif
-#define FILES       128
+#define FILES       1024    /* the archive's files and those made in the run */
+#define WRITTEN_MB  16      /* most that files written in a run may take of the program's block */
+#define SPACE_MB    512     /* most address space of a program with memory on demand */
+#define PARTS       16      /* most pieces of the image that are loaded as they are touched; more are copied at once */
 #define FDS         32
 #define PATH        256
 #define BUFFERS     4096
@@ -68,17 +89,23 @@ unsigned pi5_watch_gpu(void) { return 0; }
 #define ZONE_BASE   (USER_BASE + USER_SIZE + USER_SHARED_SIZE)   /* where the program sees the zone */
 #define ZONE_FIRST  0x600000ull     /* the zone starts with the GPU's page table (4 MiB) and its spare page */
 
+#define EPERM       1
 #define ENOENT      2
 #define EIO         5
 #define EBADF       9
 #define EAGAIN      11
 #define ENOMEM      12
 #define EFAULT      14
+#define EEXIST      17
 #define ENOTDIR     20
+#define EISDIR      21
+#define ENOSPC      28
+#define ENOTEMPTY   39
 #define EINVAL      22
 #define EMFILE      24
 #define ENOTTY      25
 #define ENOSYS      38
+#define ENOMEM_CODE (-ENOMEM)   /* the exit code of a run whose pool gave out */
 #define ENODEV      19
 #define ETIME       62
 
@@ -86,9 +113,11 @@ volatile uint32_t user_host_mark;    /* diagnostics: the count of system calls <
 volatile uint32_t user_host_stage;   /* diagnostics: 0 the program runs, 1 in a system call, 2 the core's other work,
                                         3 waiting for the binner, 4 waiting for a picture, 5 a picture to the screen */
 int (*user_host_tick)(void);        /* if set, called on every system call: the other duties of this core; not 0: the program has to end */
+void (*user_host_irq)(void);        /* set by a platform that passes interrupts of the lower level to user_host_interrupt(): programs run
+                                       with IRQs on, and this is called at each: the source dealt with, and short work only */
 uint64_t user_save[18];             /* x19..x30, the stack and the state of the firmware when it entered the program, x12, x18, FPCR, FPSR */
 uint64_t user_save_vectors[48];     /* q8..q31: the firmware keeps registers of its guests in some of them */
-int user_enter(uint64_t entry, uint64_t stack);
+int user_enter(uint64_t entry, uint64_t stack, uint64_t state);     /* state: SPSR of the program, interrupts on or off */
 void user_back(void);
 
 __asm__(
@@ -129,8 +158,7 @@ __asm__(
 "       stp q28, q29, [x10, #320]\n"
 "       stp q30, q31, [x10, #352]\n"
 "       msr ELR_EL1, x0\n"
-"       mov x0, #0x3c0\n"               /* EL0, interrupts masked */
-"       msr SPSR_EL1, x0\n"
+"       msr SPSR_EL1, x2\n"             /* EL0, interrupts masked or not */
 "       tbz x12, #0, 1f\n"
 "       msr SP_EL0, x1\n"
 "       b 2f\n"
@@ -174,17 +202,26 @@ __asm__(
 "       ret\n"
 );
 
-/* A file of the archive. Names have no slash in front; the root is the empty name. */
+/* A file of the archive, or one made in this run. Names have no slash in front; the root is the empty name.
+   The archive's bytes are never changed: a file that is written gets bytes of its own in the program's block. */
 struct file {
     const char *name, *link;        /* link: where a symbolic link points */
     const uint8_t *data;
     uint64_t size;
+    uint64_t room;                  /* bytes it has at data, of the program's block; 0: data is the archive's */
+    const uint8_t *kept;            /* while it is open for writing: as it was when it was opened, */
+    uint64_t kept_size;             /* NOT_THERE if it was made by that opening */
     uint32_t device;                /* of a device node: major << 8 | minor */
-    char type;                      /* as in tar: '0' file, '2' link, '3' device, '5' directory */
+    uint16_t writers;               /* descriptors it is open for writing with */
+    char type;                      /* as in tar: '0' file, '2' link, '3' device, '5' directory; 0: removed */
 };
+#define NOT_THERE (~0ull)
 
 static struct {
     uint8_t *mem;               /* the program's block as the firmware sees it */
+    uint64_t size;              /* of the block */
+    int gpu;                    /* the program has the V3D device and its zone */
+    int reason;                 /* why the run did not start or how it was cut short: USER_OK.. of user_host.h */
     uint64_t ttbr, shared;      /* the program's tree, the firmware's tree */
     uint64_t brk, brk_min, brk_most;    /* the heap grows up from the end of the image */
     uint64_t map;               /* mmap hands out memory downwards from below the stack */
@@ -192,8 +229,12 @@ static struct {
     int code;
     struct file file[FILES];
     int files;
-    struct { int file; uint64_t at; } fd[FDS];     /* file: index + 1, 0 free; the first three are the console */
-    char names[FILES * 64];
+    struct { int file; uint64_t at; int mode; } fd[FDS];    /* file: index + 1, 0 free; the first three are the console;
+                                                               mode: 1, 2 for writing (as open's), 4 writes go to the end */
+    uint64_t written;           /* bytes of the block taken for written files */
+    int saves, saves_changed, saves_off;    /* the directory kept between runs (0 none); something in it changed;
+                                               its import failed: nothing is exported */
+    char names[FILES * 64];     /* never given back in a run */
     unsigned names_used;
     struct { uint64_t address, size; uint32_t gpu, job; uint8_t free; } buffer[BUFFERS];    /* of the V3D device; a handle is the index + 1; job: the last one that used it */
     uint64_t zone, zone_used;   /* the buffers' zone: its physical address, how much of it was handed out */
@@ -202,8 +243,21 @@ static struct {
     unsigned shown;             /* pictures put on the screen, and the timer's ticks that took */
     uint64_t shown_ticks;
     uint64_t tick_due;          /* when the core's other work is done next */
+    uint64_t left, gap;         /* when the program was last given the processor, and the longest it kept it */
+    uint64_t interrupts;        /* that found it running */
+    uint64_t clear_ticks;       /* the timer's ticks clearing the block took */
     uint64_t calls, tick_ticks, bin_ticks, wait_ticks;  /* system calls; ticks in the core's other work, in the binner, waiting for pictures */
     int ring_mapped;            /* the memory shared with the PPC is in the program's tree */
+    /* Memory on demand. unit: for each unit of the block, the pool's unit it has + 1, 0 none. Units leave the pool
+       in the pool's order and come back together. */
+    uint64_t pool;              /* where the pool is; 0: the block is one piece of memory */
+    uint32_t units, units_used, units_most;     /* the pool's units, how many are out, the most there were */
+    uint32_t faults, units_own;                 /* aborts of the program answered with a unit; units the firmware's own accesses took */
+    uint64_t paged;             /* bytes of the block that may have units in the tree and the view */
+    /* Pieces of the image (the archive's bytes) that come into a unit when it leaves the pool, not before */
+    struct { uint64_t address, size; const uint8_t *from; } part[PARTS];
+    int parts;
+    uint16_t unit[SPACE_MB << 4];
 } user;
 
 static int has_slash(const char *p) { while (*p && *p != '/') p++; return *p; }
@@ -211,12 +265,130 @@ static int same(const void *a, const void *b, int n) { const uint8_t *x = a, *y 
 static uint64_t le(const uint8_t *p, int n) { uint64_t v = 0; while (n--) v = (v << 8) | p[n]; return v; }
 static void put_le(uint8_t *p, uint64_t v, int n) { for (int i = 0; i < n; i++, v >>= 8) p[i] = v; }
 
-/* The firmware's pointer to length bytes of the program at address, NULL if any of them is not the program's */
+static void leave(int code);
+
+/* Are length bytes at address the program's: nothing is touched */
+static int inside(uint64_t address, uint64_t length)
+{
+    return address >= USER_BASE && length <= USER_SIZE && address - USER_BASE <= USER_SIZE - length;
+}
+
+/* What the image has for the block's unit goes to where the firmware sees that unit (NULL: nowhere, only asked);
+   0 if it has nothing */
+static int parts_to(uint64_t unit, uint8_t *to)
+{
+    const uint64_t first = USER_BASE + unit * USER_UNIT, end = first + USER_UNIT;
+    int some = 0;
+
+    for (int i = 0; i < user.parts; i++) {
+        const uint64_t from = user.part[i].address > first ? user.part[i].address : first;
+        const uint64_t until = user.part[i].address + user.part[i].size < end ? user.part[i].address + user.part[i].size : end;
+
+        if (from < until) {
+            if (to)
+                memcpy(to + (from - first), user.part[i].from + (from - user.part[i].address), until - from);
+            some = 1;
+        }
+    }
+    return some;
+}
+
+/* Memory on demand: a unit of the pool for the block's unit, cleared, with what the image has there, in the
+   program's tree and in the view. 0 if the pool or the tables gave out: a program that runs is ended then, as a
+   stopped one is. */
+static int unit_new(uint64_t unit)
+{
+    const uint64_t memory = user.pool + user.units_used * USER_UNIT;
+    uint64_t before, after;
+
+    if (user.units_used == user.units || !user_pages_show) {
+        if (user.reason != USER_NO_MEMORY)
+            kprintf("[USER] the pool of %d units is used up\n", (int)user.units);
+        user.reason = USER_NO_MEMORY;
+    }
+    else {
+        __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(before));
+        bzero((void *)(PHYS_VIEW + memory), USER_UNIT);
+        if (parts_to(unit, (uint8_t *)(PHYS_VIEW + memory))) {
+            /* code may have come in, written through the firmware's own view of the memory, and what the
+               processor holds of this memory as instructions may be an earlier program's */
+            arm_flush_cache(PHYS_VIEW + memory, USER_UNIT);
+            __asm__ volatile("ic ialluis; isb");
+        }
+        __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(after));
+        user.clear_ticks += after - before;
+        if (user_pages_show(user.ttbr, USER_BASE + unit * USER_UNIT, user.mem + unit * USER_UNIT, memory) < 0) {
+            kprintf("[USER] no translation tables for a unit of the program\n");
+            user.reason = USER_NO_TABLES;
+        }
+        else {
+            user.unit[unit] = ++user.units_used;
+            if (user.units_used > user.units_most)
+                user.units_most = user.units_used;
+            return 1;
+        }
+    }
+    if (user.state == 1)
+        leave(user.reason == USER_NO_MEMORY ? ENOMEM_CODE : -1);
+    return 0;
+}
+
+/* The run's units are back in the pool: nothing of the block is in the tree or in the view */
+static void units_back(void)
+{
+    if (user.paged) {
+        user_pages_hide(user.ttbr, USER_BASE, user.mem, user.paged);
+        memset(user.unit, 0, sizeof(user.unit));
+        user.units_used = 0;
+        user.paged = 0;
+    }
+}
+
+/* The firmware's pointer to length bytes of the program at address, NULL if any of them is not the program's (or,
+   with memory on demand, has no memory yet and gets none) */
 static uint8_t *at(uint64_t address, uint64_t length)
 {
-    if (address < USER_BASE || length > USER_SIZE || address - USER_BASE > USER_SIZE - length)
+    if (!inside(address, length))
         return NULL;
+    if (user.pool && length)
+        for (uint64_t unit = (address - USER_BASE) / USER_UNIT; unit <= (address - USER_BASE + length - 1) / USER_UNIT; unit++)
+            if (!user.unit[unit]) {
+                if (!unit_new(unit))
+                    return NULL;
+                user.units_own++;
+            }
     return user.mem + (address - USER_BASE);
+}
+
+/* Zeros in length bytes of the program at address; memory on demand that nobody touched yet is zero when it comes */
+static void clear(uint64_t address, uint64_t length)
+{
+    if (!user.pool) {
+        bzero(user.mem + (address - USER_BASE), length);
+        return;
+    }
+    for (uint64_t end = address + length, next; address < end; address = next) {
+        const uint64_t unit = (address - USER_BASE) / USER_UNIT;
+
+        next = (address | (USER_UNIT - 1)) + 1;
+        if (next > end)
+            next = end;
+        /* a unit that is there, or one the image would fill when it comes (it comes now) */
+        if (user.unit[unit] || (parts_to(unit, NULL) && at(address, 1)))
+            bzero(user.mem + (address - USER_BASE), next - address);
+    }
+}
+
+/* What the firmware wrote of the block through its view is in memory for the program */
+static void flush_block(void)
+{
+    if (!user.pool)
+        arm_flush_cache((uintptr_t)user.mem, USER_SIZE);
+    else
+        for (uint64_t unit = 0; unit < USER_SIZE / USER_UNIT; unit++)
+            if (user.unit[unit])
+                arm_flush_cache((uintptr_t)user.mem + unit * USER_UNIT, USER_UNIT);
+    __asm__ volatile("ic ialluis; isb");    /* and nothing an earlier program had at this memory is taken for its instructions */
 }
 
 /* A text of the program, NULL if it does not end inside the program within PATH bytes */
@@ -269,7 +441,7 @@ static int name_of(const char *dir, const char *in, char *out)
 static int lookup(const char *name, int length)
 {
     for (int i = 0; i < user.files; i++) {
-        if ((int)strlen(user.file[i].name) == length && same(user.file[i].name, name, length))
+        if (user.file[i].type && (int)strlen(user.file[i].name) == length && same(user.file[i].name, name, length))
             return i;
     }
     return -1;
@@ -420,15 +592,29 @@ static int load(const uint8_t *e, uint64_t size, uint64_t bias, struct image *im
             image->interpreter = (const char *)e + offset;
         if (le(ph, 4) != 1)     /* PT_LOAD */
             continue;
-        if (!at(address, memsz) || filesz > memsz || offset > size || filesz > size - offset)
+        if (!inside(address, memsz) || filesz > memsz || offset > size || filesz > size - offset)
             return 0;
-        memcpy(at(address, memsz), e + offset, filesz);
+        if (filesz && user.pool && user.parts < PARTS) {
+            /* memory on demand: the image's bytes come unit by unit as they are touched (unit_new); units that
+               are there already get theirs now */
+            user.part[user.parts++] = (typeof(*user.part)){ address, filesz, e + offset };
+            for (uint64_t unit = (address - USER_BASE) / USER_UNIT; unit <= (address - USER_BASE + filesz - 1) / USER_UNIT; unit++)
+                if (user.unit[unit])
+                    parts_to(unit, user.mem + unit * USER_UNIT);
+        }
+        else if (filesz) {      /* what is only zeros in the image is not touched */
+            uint8_t *to = at(address, filesz);
+
+            if (!to)
+                return 0;
+            memcpy(to, e + offset, filesz);
+        }
         if (phoff >= offset && phoff - offset < filesz)
             image->headers = address + (phoff - offset);
         if (address + memsz > image->end)
             image->end = address + memsz;
     }
-    return at(image->entry, 4) != NULL;
+    return inside(image->entry, 4);
 }
 
 #if USER_BO_MB
@@ -438,6 +624,10 @@ static int load(const uint8_t *e, uint64_t size, uint64_t bias, struct image *im
 #define GPU_HUB     0xffffffb000000000ull
 #define GPU_CORE    0xffffffb000004000ull
 #define GPU_VERSION 7
+#elif defined(CM4_MESA)
+#define GPU_HUB 0xffffff90fec00000ull
+#define GPU_CORE (GPU_HUB+0x4000)
+#define GPU_VERSION 4
 #else
 #define GPU_HUB     0xffffff8100000000ull
 #define GPU_CORE    0xffffff8100004000ull
@@ -475,7 +665,7 @@ static int gpu_step(int wait);
 #else
 #define USER_SHOW 0
 #endif
-#if defined(BCM2712) && PI5_RTG
+#if (defined(BCM2712) && PI5_RTG) || defined(CM4_MESA)
 extern volatile uint8_t *pi5_rtg_hole(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *pitch);
 extern volatile uint8_t *pi5_rtg_whole(unsigned w, unsigned h, uint32_t *pitch);
 extern unsigned pi5_rtg_size(void);
@@ -597,16 +787,37 @@ static int show(uint64_t address, uint64_t memory, uint64_t size, uint64_t kind)
     return 0;
 }
 
-int user_host_run(const void *given, uintptr_t given_size, uintptr_t memory)
+/* One program of a kind, in megabytes of memory at memory. -1 and user.reason if it did not start. */
+/* pool_megabytes not 0: megabytes of address space, memory on demand from the pool of pool_megabytes at memory */
+static int run(const void *given, uintptr_t given_size, uintptr_t memory, unsigned megabytes, int kind, unsigned pool_megabytes)
 {
+    static uint64_t tree[USER_KINDS];
     const uint8_t *e = given;
     uint64_t size = given_size, low, high, base = 0, sctlr, thread, thread_counter;
-    const uint64_t top = USER_BASE + USER_SIZE, name = top - 32, random = top - 16;
+    const uint64_t top = USER_BASE + ((uint64_t)megabytes << 20), name = top - 32, random = top - 16;
     struct image program, interpreter = { 0 };
     int code, failed = 0;
 
+    units_back();       /* of the run before, if nothing took them back yet */
+    user.reason = USER_NO_ROOM;
+    if ((megabytes & 1) || megabytes < 2 * (USER_STACK >> 20) || megabytes > 2048)
+        return -1;
+    if (pool_megabytes ? (memory & (USER_UNIT - 1)) || megabytes > SPACE_MB || !user_pages_view || !user_pages_show || !user_pages_hide
+                       : memory & 0x1fffff)
+        return -1;
+    user.size = (uint64_t)megabytes << 20;
+    user.pool = pool_megabytes ? memory : 0;
+    user.units = ((uint64_t)pool_megabytes << 20) / USER_UNIT;
+    user.units_most = user.faults = user.units_own = 0;
+    user.clear_ticks = 0;
+    user.parts = 0;
+    user.gpu = USER_BO_MB && kind == USER_GL;
+    user.zone_used = 0;
+    user.gap = user.interrupts = 0;
     user.files = 0;
     user.names_used = 0;
+    user.written = 0;
+    user.saves = user.saves_changed = user.saves_off = 0;
     memset(user.fd, 0, sizeof(user.fd));
     user.buffers = user.syncs = user.submits = user.shown = 0;
     user.shown_ticks = user.calls = user.tick_ticks = user.bin_ticks = user.wait_ticks = user.tick_due = 0;
@@ -615,25 +826,52 @@ int user_host_run(const void *given, uintptr_t given_size, uintptr_t memory)
     if (!is_elf(e, size)) {
         const int init = archive(e, size) ? find("", "init", 1) : -1;
 
+        user.reason = USER_NO_PROGRAM;
         if (init < 0)
             return -1;
         e = user.file[init].data;
         size = user.file[init].size;
     }
 
-    user.mem = (uint8_t *)(PHYS_VIEW + memory);
-    bzero(user.mem, USER_SIZE);
+    /* One tree for every run of a kind. What an earlier run left in the translation caches under this ASID goes
+       first: the shared memory may be somewhere else this time. */
+    /* ponytail: a block in one piece is the same place and size on every run of its kind, so nothing of an earlier
+       run is taken out of the tree; with memory on demand everything is (units_back, and here for what a run in
+       one piece left). */
+    if (!tree[kind])
+        tree[kind] = mmu_ttbr_new(USER_ASID + kind);
+    user.ttbr = tree[kind];
+    __asm__ volatile("tlbi aside1is, %0; dsb ish; isb"::"r"((uint64_t)(USER_ASID + kind) << 48));
+    if (user.pool) {
+        user.reason = USER_NO_TABLES;
+        if (!(user.mem = user_pages_view(USER_SIZE)))
+            return -1;
+        user.paged = USER_SIZE;
+        user_pages_hide(user.ttbr, USER_BASE, user.mem, USER_SIZE);
+    }
+    else {
+        user.mem = (uint8_t *)(PHYS_VIEW + memory);
+        __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(user.clear_ticks));
+        bzero(user.mem, USER_SIZE);
+        __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(low));
+        user.clear_ticks = low - user.clear_ticks;
+    }
     user.map = top - USER_STACK;
 
     /* A program that can be loaded anywhere starts at the block's start, its interpreter comes from below the stack */
+    user.reason = is_elf(e, size) ? USER_NO_ROOM : USER_NO_PROGRAM;
     if (!span(e, size, &low, &high) || !load(e, size, low < USER_BASE ? USER_BASE - (low & ~0xffffull) : 0, &program))
         return -1;
     user.brk = user.brk_min = user.brk_most = (program.end + 0xfff) & ~0xfffull;
+    if (user.brk > user.map)    /* the image reaches into the stack */
+        return -1;
     if (program.interpreter) {
         const int ld = find("", program.interpreter, 1);
 
+        user.reason = USER_NO_PROGRAM;
         if (ld < 0 || !span(user.file[ld].data, user.file[ld].size, &low, &high))
             return -1;
+        user.reason = USER_NO_ROOM;
         user.map = (user.map - (high - (low & ~0xffffull))) & ~0xffffull;
         base = user.map - (low & ~0xffffull);
         if (user.map < user.brk || !load(user.file[ld].data, user.file[ld].size, base, &interpreter))
@@ -646,43 +884,57 @@ int user_host_run(const void *given, uintptr_t given_size, uintptr_t memory)
     const uint64_t start[] = { 1, name, 0, 0, 3, program.headers, 4, program.phentsize, 5, program.phnum, 6, 4096,
                                7, base, 9, program.entry, 16, 3, 25, random, 0, 0 };
     const uint64_t stack = top - 32 - sizeof(start);
+    uint8_t *const first = at(stack, top - stack);
 
-    memcpy(at(name, 5), "user", 5);
+    if (!first)     /* the pool is smaller than the image */
+        return -1;
+    memcpy(first + (name - stack), "user", 5);
     for (unsigned i = 0; i < sizeof(start) / sizeof(*start); i++)
-        put_le(at(stack + 8 * i, 8), start[i], 8);
-    arm_flush_cache((uintptr_t)user.mem, USER_SIZE);
+        put_le(first + 8 * i, start[i], 8);
+    flush_block();
 
-    /* One tree for every run. What an earlier run left in the translation caches under this ASID goes first:
-       the shared memory may be somewhere else this time. */
-    if (!user.ttbr)
-        user.ttbr = mmu_ttbr_new(USER_ASID);
-    __asm__ volatile("tlbi aside1is, %0; dsb ish; isb"::"r"((uint64_t)USER_ASID << 48));
-    for (uint64_t offset = 0; offset < USER_SIZE; offset += 0x200000)
+    for (uint64_t offset = 0; !user.pool && offset < USER_SIZE; offset += 0x200000)
         failed |= show(USER_BASE + offset, memory + offset, 0x200000, MMU_ATTR_CACHED);
 #if USER_BO_MB
     /* The zone is uncached for the program, as buffers of the GPU are under Linux: what it writes is there for
        the GPU and the other way round. The firmware clears it through its own cached view and flushes that. */
+    gpu.renders = gpu.rendering = gpu.show.on = 0;
+    gpu.started = gpu.done = gpu.drawn = 0;
+    gpu.failures = gpu.reports = 0;
+    gpu.drawn_ticks = 0;
+    gpu.state = 2;      /* a program without the GPU: its jobs are refused */
+    if (user.gpu) {
     user.zone = memory == USER_HOST_AT ? USER_ZONE_AT : memory + USER_SIZE;
     user.zone_used = ZONE_FIRST;
     bzero((void *)(PHYS_VIEW + user.zone), ZONE_SIZE);
     for (uint64_t offset = ZONE_FIRST; offset < ZONE_SIZE; offset += 0x200000)
         failed |= show(ZONE_BASE + offset, user.zone + offset, 0x200000, MMU_ATTR_UNCACHED);
-    gpu.renders = gpu.rendering = gpu.show.on = 0;
-    gpu.started = gpu.done = gpu.drawn = 0;
-    gpu.failures = gpu.reports = 0;
-    gpu.drawn_ticks = 0;
     __atomic_store_n(&user_gpu_taken, 1, __ATOMIC_SEQ_CST);
     __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(gpu.hz));
     for (uint64_t end = gpu_now() + gpu.hz; __atomic_load_n(&user_gpu_other, __ATOMIC_SEQ_CST) && gpu_now() < end; );   /* its call gives up after half a second */
+#ifdef CM4_MESA
+    if (__atomic_load_n(&user_gpu_other, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&user_gpu_taken, 0, __ATOMIC_SEQ_CST);
+        user.reason = USER_BUSY;
+        return -1;
+    }
+#endif
     __atomic_store_n(&user_gpu_lost, 1, __ATOMIC_SEQ_CST);
     gpu.state = gpu_start() ? 2 : 1;
     arm_flush_cache(PHYS_VIEW + user.zone, ZONE_SIZE);
     kprintf("[USER] V3D: %s\n", gpu.state == 1 ? "the GPU takes the jobs" : "the GPU did not start, jobs are refused");
+    }
 #endif
     if (failed) {
         kprintf("[USER] no translation tables for the program\n");
+#if USER_BO_MB
+        if (user.gpu)
+            __atomic_store_n(&user_gpu_taken, 0, __ATOMIC_SEQ_CST);
+#endif
+        user.reason = USER_NO_TABLES;
         return -1;
     }
+    user.reason = USER_OK;
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(user.core));
 #ifdef CORE_2711
     user.core = direct_cpu_id(user.core);
@@ -694,14 +946,16 @@ int user_host_run(const void *given, uintptr_t given_size, uintptr_t memory)
     __asm__ volatile("mrs %0, CNTKCTL_EL1":"=r"(thread_counter));
     __asm__ volatile("msr CNTKCTL_EL1, %0; isb"::"r"(thread_counter | 3));  /* the program may read the timer's counters, as under Linux */
     user.state = 1;
-    code = user_enter(program.interpreter ? interpreter.entry : program.entry, stack);
+    __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(user.left));
+    code = user_enter(program.interpreter ? interpreter.entry : program.entry, stack, user_host_irq ? 0x340 : 0x3c0);
     user.state = 0;
     __asm__ volatile("msr CNTKCTL_EL1, %0; isb"::"r"(thread_counter));
 #if USER_BO_MB && !USER_SHOW
-    gpu_idle();
+    if (user.gpu)
+        gpu_idle();
 #endif
 #if USER_SHOW
-    {
+    if (user.gpu) {
         uint64_t hz;
 
         gpu.show.on = 0;
@@ -717,18 +971,32 @@ int user_host_run(const void *given, uintptr_t given_size, uintptr_t memory)
                 (int)gpu.drawn, (int)(gpu.drawn ? gpu.drawn_ticks * 1000000 / hz / gpu.drawn : 0));
     }
 #endif
-    __atomic_store_n(&user_gpu_taken, 0, __ATOMIC_SEQ_CST);
+#if USER_BO_MB
+    if (user.gpu)
+        __atomic_store_n(&user_gpu_taken, 0, __ATOMIC_SEQ_CST);
+#endif
     __asm__ volatile("msr TTBR0_EL1, %0; isb"::"r"(user.shared));
     __asm__ volatile("msr SCTLR_EL1, %0; isb"::"r"(sctlr));
     __asm__ volatile("msr TPIDR_EL0, %0"::"r"(thread));     /* the 68k core keeps the 68k's SR there */
     return code;
 }
 
-/* A program kept for later (its archive, its block of memory), and its run from the loop of a core that waits,
-   each time it is asked for: tick is called on every system call for the core's own duties and ends the program
-   when it returns not 0. Asked for through a register (the monitor port's): writing "GLRN" asks, reading gives
+int user_host_run(const void *image, uintptr_t size, uintptr_t memory) { return run(image, size, memory, USER_HOST_MB, USER_GL, 0); }
+
+/* Programs kept for later, one of each kind (its archive, its block of memory), and their runs from the loop of a
+   core that waits, each time one is asked for: tick is called on every system call for the core's own duties and
+   ends the program when it returns not 0. One is asked for at a time, from the asking to the end of the run, and
+   whoever asks meanwhile is refused.
+   The one with the GPU is asked for through a register (the monitor port's): writing "GLRN" asks, reading gives
    'G', the last exit code, the number of runs, and bits: 0 a program is kept, 1 it runs, 2 it is asked for. */
-static struct { const void *image; uintptr_t size; uint64_t ring; volatile uint32_t go, runs, code, ring_guest; } held;
+static struct {
+    struct { const void *image; uintptr_t size; uint64_t memory; uint32_t megabytes, pool_megabytes; volatile uint32_t runs, code; } program[USER_KINDS];
+    uint64_t ring;
+    struct user_session session;        /* which run is asked for, which is told to end (user_session.h) */
+    uint32_t running;                   /* the session the waiting core has, 0 if none */
+    volatile uint32_t taken, last, ring_guest;      /* taken: the waiting core has it; last: status of the run before */
+} held;
+#define TOLD_TO_END user_session_told(&held.session, held.running)
 
 #if PPC_BOARD && BPPC_LOW_HOST
 _Static_assert(!BPPC_EXTRA_RAM || USER_HOST_END <= BPPC_EXTRA_PA, "the program and the archive end where the extra memory of the PPC starts");
@@ -744,7 +1012,7 @@ uint32_t user_host_port(unsigned r, int write, uint32_t value)
     if (r == 61) {      /* an address of the PPC's memory: taken if that piece is one piece of the Pi's memory too */
 #if PPC_BOARD
         extern uint64_t BPPCRamHost(uint32_t address, uint32_t bytes);
-        const uint64_t at = write && !(value & 0xfff) ? BPPCRamHost(value, USER_SHARED_SIZE) : 0;
+        const uint64_t at = write && !user_session_now(&held.session) && !(value & 0xfff) ? BPPCRamHost(value, USER_SHARED_SIZE) : 0;
 
         if (at && !(at & 0xfff))
             held.ring = at, held.ring_guest = value;
@@ -752,41 +1020,152 @@ uint32_t user_host_port(unsigned r, int write, uint32_t value)
         return held.ring_guest;
     }
     if (write) {
-        if (value == 0x474c524e) {
-            held.go = 1;
-            __asm__ volatile("dsb ishst; sev":::"memory");
-        }
+        if (value == 0x474c524e)
+            user_host_start(USER_GL, NULL);
         return 0;
     }
-    return 0x47000000 | (held.code & 0xff) << 16 | (held.runs & 0xff) << 8 | held.go << 2 | (user.state == 1) << 1 | !!held.image;
+    {
+        /* The guest releases DMA memory when BOTH busy bits go low.
+           EL0 is only part of the lifetime: keep ownership through loading,
+           gpu_idle, cleanup and publication of the exit code. The monitor
+           is the single producer. A concurrent end can only delay idle. */
+        const unsigned owner = user_session_now(&held.session) & 0xff;
+        const unsigned busy = owner == USER_GL + 1 ?
+            (__atomic_load_n(&held.taken, __ATOMIC_ACQUIRE) ? 2u : 4u) : 0u;
+        return 0x47000000 | (held.program[USER_GL].code & 0xff) << 16 | (held.program[USER_GL].runs & 0xff) << 8 |
+               busy | !!held.program[USER_GL].image;
+    }
 }
 
-void user_host_keep(const void *image, uintptr_t size)
+void user_host_keep_as(int kind, const void *image, uintptr_t size, uint64_t memory, unsigned megabytes)
 {
-    held.image = image;
-    held.size = size;
+    held.program[kind].image = image;
+    held.program[kind].size = size;
+    held.program[kind].memory = memory;
+    held.program[kind].megabytes = megabytes;
+    held.program[kind].pool_megabytes = 0;
 }
+
+void user_host_keep_on_demand(int kind, const void *image, uintptr_t size, uint64_t pool, unsigned pool_megabytes, unsigned megabytes)
+{
+    user_host_keep_as(kind, image, size, pool, megabytes);
+    held.program[kind].pool_megabytes = pool_megabytes;
+}
+
+static volatile uint64_t calendar;  /* what is added to the seconds since the Pi started: user_host_calendar() */
+
+void user_host_calendar(uint64_t seconds)
+{
+    uint64_t ticks, hz;
+
+    __asm__ volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0":"=r"(ticks), "=r"(hz));
+    __atomic_store_n(&calendar, seconds ? seconds - ticks / hz : 0, __ATOMIC_SEQ_CST);
+}
+
+void user_host_units(uint32_t *now, uint32_t *most, uint32_t *faults)
+{
+    if (now) *now = user.units_used;
+    if (most) *most = user.units_most;
+    if (faults) *faults = user.faults;
+}
+
+void user_host_keep(const void *image, uintptr_t size) { user_host_keep_as(USER_GL, image, size, USER_HOST_AT, USER_HOST_MB); }
+
+int user_host_start(int kind, uint32_t *session)
+{
+    uint32_t taken;
+
+    if ((unsigned)kind >= USER_KINDS || !held.program[kind].image)
+        return USER_NO_PROGRAM;
+    if (!(taken = user_session_start(&held.session, kind)))
+        return USER_BUSY;
+    if (session)
+        *session = taken;
+    __asm__ volatile("dsb ishst; sev":::"memory");
+    return USER_OK;
+}
+
+/* Limit: the program is stopped inside its next system call, or at the next interrupt where the platform passes
+   them on (user_host_interrupt); without those, one that makes no system calls runs on. */
+void user_host_stop(uint32_t session)
+{
+    user_session_stop(&held.session, session);
+    __asm__ volatile("dsb ishst; sev":::"memory");
+}
+
+/* For what the platform does on the program's behalf and may wait in (the play device's calls, tick): not 0 once the
+   run is told to end, so that a wait is given up */
+int user_host_told(void)
+{
+    return TOLD_TO_END;
+}
+
+uint32_t user_host_status(void)
+{
+    const uint32_t go = user_session_now(&held.session);
+
+    if (!go)
+        return held.last;
+    return (user_session_told(&held.session, go) ? USER_STOPPING : __atomic_load_n(&held.taken, __ATOMIC_ACQUIRE) && user.state == 1 ? USER_RUNNING : USER_LOADING) |
+           ((go & 0xff) - 1) << 8;
+}
+
+int user_host_code(int kind) { return (int)held.program[kind].code; }
 
 void user_host_unpack(void) { /* already unpacked and authenticated by the private loader */ }
 
+static void saves_out(void);
+
 void user_host_held(int (*tick)(void))
 {
-    if (!held.image || !held.go)
+    const uint32_t session = user_session_now(&held.session);
+    const int kind = (int)(session & 0xff) - 1;
+    uint64_t hz;
+
+    if (!session)
         return;
-    held.go = 0;
+    held.running = session;
+    __atomic_store_n(&held.taken, 1, __ATOMIC_RELEASE);
     user_host_unpack();     /* nothing to do when the start-up code has done it */
-    if (!held.image)
-        return;
     user_host_tick = tick;
-    kprintf("[USER] program from the archive of %d bytes, memory at %p\n", (int)held.size, (void *)USER_HOST_AT);
-    held.code = user_host_run(held.image, held.size, USER_HOST_AT);
-    held.runs++;
-    kprintf("[USER] exit code %d\n", (int)held.code);
-    /* how much of what it was given the program took: the sizes are build options, see user_host.h */
-    kprintf("[USER] memory taken: %d KiB of %d MiB for the program, %d KiB of %d MiB for the GPU\n",
-            (int)((user.brk_most - USER_BASE + USER_BASE + USER_SIZE - user.map) >> 10),
-            (int)USER_HOST_MB, (int)(user.zone_used >> 10), (int)USER_BO_MB);
+    kprintf("[USER] program from the archive of %d bytes, memory at %p\n", (int)held.program[kind].size, (void *)held.program[kind].memory);
+    user.reason = USER_STOPPED;
+    user.calls = 0;
+    held.program[kind].code = TOLD_TO_END ? -2 :    /* before it began */
+        run(held.program[kind].image, held.program[kind].size, held.program[kind].memory, held.program[kind].megabytes, kind,
+            held.program[kind].pool_megabytes);
+#ifdef CM4_MESA_PROFILE
+    extern void cm4_gl_event(const char *,const uint64_t *,unsigned);
+    const uint64_t done[]={held.program[kind].code,user.shown,user.map,user.brk,user.buffers,gpu.reports};
+    cm4_gl_event("GLDONE ",done,sizeof done/sizeof *done);
+#endif
+    /* it ran, and ended by itself, was told to, or was ended for want of memory or tables: what it had closed is whole */
+    if ((user.reason == USER_OK || user.reason == USER_STOPPED || user.reason == USER_NO_MEMORY || user.reason == USER_NO_TABLES) && user.calls)
+        saves_out();
+    kprintf("[USER] exit code %d\n", (int)held.program[kind].code);
+    /* how much of what it was given the program took */
+    if (user.reason == USER_OK || user.reason == USER_FAULT || user.reason == USER_NO_MEMORY || (user.reason == USER_STOPPED && user.calls)) {
+        kprintf("[USER] memory taken: %d KiB of %d MiB for the program, %d KiB of %d MiB for the GPU\n",
+                (int)((user.brk_most - USER_BASE + USER_BASE + USER_SIZE - user.map) >> 10),
+                (int)(USER_SIZE >> 20), (int)(user.zone_used >> 10), user.gpu ? (int)USER_BO_MB : 0);
+        __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(hz));
+        if (user.pool)
+            kprintf("[USER] memory on demand: %d KiB of the pool's %d KiB at most, %d aborts of the program answered, %d units for the firmware's own accesses, cleared in %d microseconds\n",
+                    (int)(user.units_most * (USER_UNIT >> 10)), (int)(user.units * (USER_UNIT >> 10)), (int)user.faults, (int)user.units_own,
+                    (int)(user.clear_ticks * 1000000 / hz));
+        else
+            kprintf("[USER] the block was cleared in %d microseconds\n", (int)(user.clear_ticks * 1000000 / hz));
+        kprintf("[USER] %d system calls, %d interrupts, at most %d microseconds in one go\n", (int)user.calls, (int)user.interrupts,
+                (int)(user.gap * 1000000 / hz));
+    }
+    units_back();
     user_host_tick = NULL;
+    /* a run that was told to end, or ended by itself, leaves nothing asked for; one that could not start or faulted says why */
+    held.last = (user.reason == USER_OK || user.reason == USER_STOPPED ? USER_IDLE : USER_ERROR) | kind << 8 | user.reason << 16;
+    __atomic_store_n(&held.taken, 0, __ATOMIC_RELEASE);
+    held.program[kind].runs++;
+    held.running = 0;
+    user_session_end(&held.session);
 }
 
 /* ---- system calls ---- */
@@ -795,8 +1174,13 @@ static void leave(int code) { user.state = 2; user.code = code; }
 
 static void console(const uint8_t *text, uint64_t length)
 {
+#ifdef CM4_MESA_PROFILE
+    extern void cm4_gl_output(const uint8_t *, uint64_t);
+    cm4_gl_output(text, length);
+#else
     for (uint64_t i = 0; i < length; i++)
         kprintf("%c", text[i]);
+#endif
 }
 
 /* The file behind a descriptor, NULL for the console and for none */
@@ -823,6 +1207,7 @@ static int open_fd(int file)
         if (!user.fd[fd].file) {
             user.fd[fd].file = file + 1;
             user.fd[fd].at = 0;
+            user.fd[fd].mode = 0;
             return fd;
         }
     }
@@ -889,12 +1274,13 @@ static int64_t map(uint64_t *x)
             return -ENOMEM;
         address = user.map -= length;       /* never handed out before: still zero */
     }
-    to = at(address, length);
-    if (!to || (address & 0xfff))
+    if (!inside(address, length) || (address & 0xfff))
         return -EINVAL;
     if (fixed)
-        bzero(to, length);
+        clear(address, length);
     if (f) {
+        if (!(to = at(address, length)))
+            return -ENOMEM;
         copy(f, x[5], to, length);
         /* Code may have come in: the firmware wrote it through its own view of the block */
         arm_flush_cache((uintptr_t)to, length);
@@ -1001,7 +1387,7 @@ static int gpu_show(uint32_t handle, uint32_t stride, uint32_t width, uint32_t h
     for (uint64_t line = (uint64_t)from & ~63ull; line < (uint64_t)from + (uint64_t)stride * height; line += 64)
         __asm__ volatile("dc ivac, %0"::"r"(line));
     __asm__ volatile("dsb sy");
-#ifndef BCM2712
+#if !defined(BCM2712) && !defined(CM4_MESA)
     if (rtg_bytes() == 2) {     /* a screen of 16 bits: red 5, green 6, blue 5, the low byte first */
         for (uint32_t row = 0; row < height; row++) {
             const uint8_t *in = from + (uint64_t)(up ? height - 1 - row : row) * stride;
@@ -1023,6 +1409,15 @@ static int gpu_show(uint32_t handle, uint32_t stride, uint32_t width, uint32_t h
     }
     user.shown++;
     user.shown_ticks += gpu_now() - start;
+#ifdef CM4_MESA_PROFILE
+    /* Cumulative counters. Binning and wait intervals can overlap. */
+    if (!(user.shown & 127)) {
+        extern void cm4_gl_profile(const uint64_t *, unsigned);
+        const uint64_t v[] = {gpu_now(), gpu.hz, user.shown, user.shown_ticks,
+            user.bin_ticks, user.wait_ticks, gpu.jobs, gpu.drawn, gpu.drawn_ticks, user.calls};
+        cm4_gl_profile(v, sizeof(v) / sizeof(*v));
+    }
+#endif
     return 0;
 }
 #endif
@@ -1476,18 +1871,420 @@ static int64_t v3d(uint64_t command, uint64_t argument, int file)
     return -EINVAL;
 }
 
-static int64_t system_call(uint64_t *x)
-{
-    struct file *f;
-    int file;
+/* ---- files that are written: a layer over the archive, in the program's block, gone with the run ---- */
 
+/* Room for a written file's bytes: from below the program's mappings, never handed out before (zero), never given
+   back. NULL when the run's share is used up. */
+static uint8_t *written(uint64_t length)
+{
+    uint8_t *room;
+
+    length = (length + 0xfff) & ~0xfffull;
+    if (length > ((uint64_t)WRITTEN_MB << 20) - user.written || user.map - length < user.brk || !(room = at(user.map - length, length)))
+        return NULL;
+    user.written += length;
+    user.map -= length;
+    return room;
+}
+
+/* Is the name inside the directory that is kept between runs */
+static int saved(const char *name)
+{
+    const char *dir = user.saves ? user.file[user.saves].name : NULL;
+    const int length = dir ? strlen(dir) : 0;
+
+    return dir && same(name, dir, length) && name[length] == '/';
+}
+
+static void changed(const struct file *f)
+{
+    if (saved(f->name))
+        user.saves_changed = 1;
+}
+
+/* A new entry for a name of the table's form that names nothing yet: its index, or -errno */
+static int add(const char *name, char type)
+{
+    const int length = strlen(name);
+    const char *own;
+    int slash = length, parent, slot;
+
+    while (slash > 0 && name[slash] != '/') slash--;
+    parent = lookup(name, slash);
+    if (!length || parent < 0 || user.file[parent].type != '5')
+        return parent < 0 || !length ? -ENOENT : -ENOTDIR;
+    if (lookup(name, length) >= 0)
+        return -EEXIST;
+    for (slot = 1; slot < user.files; slot++) {     /* a removed entry that no descriptor is left on is used again */
+        int fd = 3;
+
+        while (fd < FDS && user.fd[fd].file != slot + 1) fd++;
+        if (!user.file[slot].type && fd == FDS)
+            break;
+    }
+    /* ponytail: names are never given back (16 bytes a rename: 4000 of them in a run); a free list if a game needs more */
+    if (slot == FILES || !(own = keep(name, length, "", 0)))
+        return -ENOSPC;
+    user.file[slot] = (struct file){ .name = own, .type = type };
+    changed(&user.file[slot]);
+    if (slot == user.files)
+        user.files++;
+    return slot;
+}
+
+/* The name a call gives for something to be made or renamed to, in the table's form; 0 if it has none */
+static int new_name(uint64_t dirfd, uint64_t path, char *name)
+{
+    const char *text = text_at(path);
+    const struct file *dir = (int)dirfd == -100 ? &user.file[0] : file_of(dirfd);
+
+    return text && dir && user.files && name_of(dir->name, text, name) && name[0];
+}
+
+/* Bytes into a file at an offset (from NULL: zeros), the file made longer as needed. The first change after an
+   opening for writing moves the file to new room: what it was stays for an export.
+   ponytail: room that a file leaves is not used again in the run (WRITTEN_MB in all); a free list if a game rewrites
+   big files often. */
+static int64_t store(struct file *f, uint64_t offset, const uint8_t *from, uint64_t length)
+{
+    const uint64_t end = offset + length;
+
+    if (end < offset || f->type != '0')
+        return -EINVAL;
+    if (!f->room || f->data == f->kept || end > f->room) {  /* the archive's bytes, the kept ones, or too few */
+        const uint64_t most = end > f->size ? end : f->size;
+        const uint64_t room = (most < 2 * f->room && end > f->room ? 2 * f->room : most + 0xfff) & ~0xfffull;
+        uint8_t *to = written(room ? room : 0x1000);
+
+        if (!to)
+            return -ENOSPC;
+        memcpy(to, f->data, f->size);
+        f->data = to;
+        f->room = room ? room : 0x1000;
+    }
+    if (offset > f->size)       /* what a shorter time of the file left there */
+        bzero((uint8_t *)f->data + f->size, offset - f->size);
+    if (from)
+        memcpy((uint8_t *)f->data + offset, from, length);
+    else
+        bzero((uint8_t *)f->data + offset, length);
+    if (end > f->size)
+        f->size = end;
+    changed(f);
+    return length;
+}
+
+/* One more descriptor writes the file: what it is now is kept until the last of them is closed */
+static void writer(struct file *f, int made)
+{
+    if (!f->writers++) {
+        f->kept = f->data;
+        f->kept_size = made ? NOT_THERE : f->size;
+    }
+}
+
+static void closed(int fd)
+{
+    struct file *f = file_of(fd);
+
+    if (f && (user.fd[fd].mode & 3) && f->writers && !--f->writers)
+        f->kept = NULL;
+    user.fd[fd].file = 0;
+}
+
+static int has_inside(const struct file *dir)
+{
+    const int length = strlen(dir->name);
+
+    for (int i = 1; i < user.files; i++)
+        if (user.file[i].type && same(user.file[i].name, dir->name, length) && user.file[i].name[length] == '/')
+            return 1;
+    return 0;
+}
+
+/* ---- the saves (user_saves.h): one directory, in from the platform's archive, out to it ---- */
+struct user_saves *user_host_saves;
+static volatile uint32_t saves_asked;       /* a checkpoint is asked for */
+
+void user_host_saves_checkpoint(void)
+{
+    __atomic_store_n(&saves_asked, 1, __ATOMIC_SEQ_CST);
+}
+
+/* An entry's name as the saves archive has it, taken from the kept directory, into name: 0 if it is not a name inside
+   that directory (a slash in front, a ".." part, a colon: a device's name on the other side; nothing) or does not fit */
+static int saves_name(const uint8_t *h, char *name)
+{
+    char given[PATH];
+    int n = length_to(h + 345, 155);
+
+    memcpy(given, h + 345, n);
+    if (n)
+        given[n++] = '/';
+    memcpy(given + n, h, length_to(h, 100));
+    given[n += length_to(h, 100)] = 0;
+    if (!n || given[0] == '/')
+        return 0;
+    for (int i = 0; i < n; i++) {
+        if (given[i] == ':' || (uint8_t)given[i] < ' ')
+            return 0;
+        if ((!i || given[i - 1] == '/') && given[i] == '.' && given[i + 1] == '.' && (given[i + 2] == '/' || !given[i + 2]))
+            return 0;
+    }
+    return name_of(user.file[user.saves].name, given, name) && strlen(name) > strlen(user.file[user.saves].name);
+}
+
+/* The platform's archive into the kept directory: USER_SAVES_OK, or why not. All of it is looked at before the first
+   entry is taken. */
+static int saves_in(const struct user_saves *s)
+{
+    const uint8_t *tar = s->buffer;
+    const uint32_t size = s->size;
+    char name[PATH];
+
+    if (!size)
+        return USER_SAVES_OK;
+    if (!tar || size > s->capacity || (size & 511) || user_saves_crc(tar, size) != s->crc)
+        return USER_SAVES_BAD;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t at = 0; at + 512 <= size && tar[at]; ) {
+            const uint8_t *h = tar + at;
+            const uint64_t length = octal(h + 124, 11);
+            const char type = h[156] ? h[156] : '0';
+            int file;
+
+            if (!same(h + 257, "ustar", 5) || length > size - at - 512 || (type != '0' && type != '5') ||
+                (type == '5' && length) || !saves_name(h, name))
+                return USER_SAVES_BAD;
+            if (pass) {
+                /* directories on the way first, then the entry itself; a file the program's archive has there is replaced */
+                for (int i = strlen(user.file[user.saves].name) + 1; name[i]; i++)
+                    if (name[i] == '/') {
+                        name[i] = 0;
+                        file = lookup(name, i);
+                        if (file < 0 ? add(name, '5') < 0 : user.file[file].type != '5')
+                            return file < 0 ? USER_SAVES_FULL : USER_SAVES_BAD;
+                        name[i] = '/';
+                    }
+                file = lookup(name, strlen(name));
+                if (file < 0)
+                    file = add(name, type);
+                if (file < 0 || user.file[file].type != type)
+                    return file < 0 ? USER_SAVES_FULL : USER_SAVES_BAD;
+                if (type == '0') {
+                    user.file[file].size = 0;
+                    if (length && store(&user.file[file], 0, h + 512, length) < 0)
+                        return USER_SAVES_FULL;
+                }
+            }
+            at += 512 + ((length + 511) & ~511ull);
+        }
+    }
+    return USER_SAVES_OK;
+}
+
+/* One header of the saves archive: name from the kept directory. 0 if ustar has no place for the name. */
+static int saves_header(uint8_t *h, const char *name, char type, uint64_t size)
+{
+    const int length = strlen(name);
+    uint32_t sum = 8 * ' ';
+    int cut = 0;
+
+    if (length > 100) {     /* the front of a long name goes into a field of its own, cut at a slash */
+        for (cut = length - 101; cut < length && name[cut] != '/'; cut++) ;
+        if (cut >= length || cut > 155 || !cut)
+            return 0;
+    }
+    for (int i = 0; i < length; i++)
+        if (name[i] == ':' || (uint8_t)name[i] < ' ')
+            return 0;
+    if (!h)
+        return 1;
+    bzero(h, 512);
+    memcpy(h, name + (cut ? cut + 1 : 0), length - (cut ? cut + 1 : 0));
+    memcpy(h + 345, name, cut);
+    memcpy(h + 100, type == '5' ? "0000755" : "0000644", 7);
+    memcpy(h + 108, "0000000", 7);
+    memcpy(h + 116, "0000000", 7);
+    for (int d = 0; d < 11; d++)
+        h[124 + d] = '0' + ((size >> (3 * (10 - d))) & 7);
+    memcpy(h + 136, "00000000000", 11);
+    h[156] = type;
+    memcpy(h + 257, "ustar", 6);
+    h[263] = h[264] = '0';
+    for (int b = 0; b < 512; b++)
+        sum += h[b];
+    for (int d = 0; d < 6; d++)
+        h[148 + d] = '0' + ((sum >> (3 * (5 - d))) & 7);
+    h[155] = ' ';
+    return 1;
+}
+
+/* The kept directory into the platform's archive, if something in it changed. A file open for writing goes as it was
+   when it was opened. If it does not fit, the buffer stays as it was. */
+static void saves_out(void)
+{
+    struct user_saves *s = user_host_saves;
+    const int dir = user.saves ? strlen(user.file[user.saves].name) + 1 : 0;
+    uint8_t *tar = s ? s->buffer : NULL;
+    uint64_t total = 0;
+    int error = USER_SAVES_OK;
+
+    if (!s || !tar || !user.saves || user.saves_off || !user.saves_changed)
+        return;
+    for (int pass = 0; pass < 2 && !error; pass++) {
+        uint64_t at = 0;
+        int left = 1;
+
+        for (int depth = 0; left; depth++) {    /* directories before what is in them */
+            left = 0;
+            for (int i = 1; i < user.files; i++) {
+                const struct file *f = &user.file[i];
+                const char *name = f->name + dir;
+                const uint8_t *data = f->writers ? f->kept : f->data;
+                const uint64_t size = f->type == '5' ? 0 : f->writers ? f->kept_size : f->size;
+                int slashes = 0;
+
+                if ((f->type != '0' && f->type != '5') || !saved(f->name) || size == NOT_THERE)
+                    continue;
+                for (const char *p = name; *p; p++)
+                    slashes += *p == '/';
+                left |= slashes > depth;
+                if (slashes != depth)
+                    continue;
+                if (!saves_header(pass ? tar + at : NULL, name, f->type, size))
+                    error = USER_SAVES_BAD;
+                else if (pass) {
+                    memcpy(tar + at + 512, data, size);
+                    bzero(tar + at + 512 + size, -size & 511);
+                }
+                at += 512 + ((size + 511) & ~511ull);
+            }
+        }
+        if (!pass) {
+            total = at + 1024;
+            if (total > s->capacity)
+                error = USER_SAVES_FULL;
+            if (!error)
+                __atomic_store_n(&s->state, USER_SAVES_EXPORTING, __ATOMIC_SEQ_CST);
+        } else
+            bzero(tar + at, 1024);
+    }
+    if (error) {    /* nothing was written */
+        s->error = error;
+        __atomic_store_n(&s->state, USER_SAVES_ERROR, __ATOMIC_SEQ_CST);
+        return;
+    }
+    s->size = total;
+    s->crc = user_saves_crc(tar, total);
+    s->session = held.running;
+    s->error = USER_SAVES_OK;
+    __atomic_store_n(&s->generation, s->generation + 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s->state, USER_SAVES_EXPORTED, __ATOMIC_SEQ_CST);
+    user.saves_changed = 0;
+}
+
+/* ---- the play device (user_play.h): an emulator's pictures and sound, checked and handed to the platform ---- */
+const struct user_play *user_host_play;
+
+static int64_t play(uint64_t command, uint64_t address)
+{
+    const uint8_t *a = at(address, command == PLAY_INPUT ? sizeof(struct play_input) :
+                          command == PLAY_INPUT2 ? sizeof(struct play_input2) : command == PLAY_SAVES ? 1 : 24);
+
+    if (!a)
+        return -EFAULT;
+    if (command == PLAY_SAVES) {    /* the directory kept between runs: what the platform has for it is put there */
+        const char *text = text_at(address);
+        const int file = text ? find("", text, 1) : -1;
+        struct user_saves *s = user_host_saves;
+
+        if (file <= 0 || user.file[file].type != '5' || user.saves)
+            return file <= 0 ? -ENOENT : user.saves ? -EEXIST : -ENOTDIR;
+        user.saves = file;
+        if (!s)
+            return 0;
+        s->error = saves_in(s);
+        user.saves_changed = 0;
+        user.saves_off = s->error != USER_SAVES_OK;
+        __atomic_store_n(&s->state, user.saves_off ? USER_SAVES_ERROR : USER_SAVES_IMPORTED, __ATOMIC_SEQ_CST);
+        return user.saves_off ? -EIO : 0;
+    }
+    if (command == PLAY_INPUT || command == PLAY_INPUT2) {   /* one look at the controllers for either */
+        struct play_input2 all = { .zero = { 0 } };
+        struct play_input *input = &all.first;
+        uint8_t *to = (uint8_t *)a;
+
+        if (user_host_play && user_host_play->input2) {
+            user_host_play->input2(&all);
+            input->stick[0] = all.pad[0] & 0x3f, input->stick[1] = all.pad[1] & 0x3f;
+        }
+        else if (user_host_play && user_host_play->input) {
+            user_host_play->input(input);
+            all.pad[0] = input->stick[0] & 0x3f, all.pad[1] = input->stick[1] & 0x3f;
+        }
+        if (input->keys > PLAY_KEYS)
+            input->keys = PLAY_KEYS;
+        to[0] = input->stick[0], to[1] = input->stick[1], to[2] = input->buttons, to[3] = input->keys;
+        put_le(to + 4, (uint16_t)input->x, 2);
+        put_le(to + 6, (uint16_t)input->y, 2);
+        for (int i = 0; i < PLAY_KEYS; i++)
+            to[8 + i] = input->key[i];
+        if (command == PLAY_INPUT2) {
+            put_le(to + 32, all.pad[0], 2);
+            put_le(to + 34, all.pad[1], 2);
+            to[36] = all.kind[0], to[37] = all.kind[1];
+            bzero(to + 38, 10);
+        }
+        return 0;
+    }
+    if (command == PLAY_PICTURE) {
+        const uint32_t width = le(a + 8, 4), height = le(a + 12, 4), pitch = le(a + 16, 4), format = le(a + 20, 4);
+        const void *pixels = at(le(a, 8), (uint64_t)pitch * height);
+
+        if (!pixels || !width || !height || width > 4096 || height > 4096 || format > PLAY_RGB565 ||
+            pitch < width * (format == PLAY_XRGB8888 ? 4 : 2))
+            return -EINVAL;
+        return user_host_play && user_host_play->picture ? user_host_play->picture(pixels, width, height, pitch, format) : 0;
+    }
+    if (command == PLAY_SOUND) {
+        const uint32_t frames = le(a + 8, 4), rate = le(a + 12, 4);
+        const void *samples = at(le(a, 8), (uint64_t)frames * 4);
+
+        if (!samples)
+            return -EINVAL;
+        return user_host_play && user_host_play->sound ? user_host_play->sound(samples, frames, rate) : (int)frames;
+    }
+    return -EINVAL;
+}
+
+/* What every entry from the program does first, a system call or an interrupt: 1 if the program was told to end */
+static int heard(void)
+{
+    uint64_t now;
+
+    __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(now));
+    if (now - user.left > user.gap)
+        user.gap = now - user.left;
+    if (!TOLD_TO_END)
+        return 0;
+    user.reason = USER_STOPPED;
+    leave(-2);
+    return 1;
+}
+
+/* And a system call after that: 1 if the program has to end.
+   The core's other work (the guest's screen, its network) four thousand times a second at most: a program that
+   makes system calls all the time would otherwise spend a good part of its time there (measured: 18 %). */
+static int service(void)
+{
     uint64_t before, after;
 
-    /* The core's other work (the guest's screen, its network) four thousand times a second at most: a program
-       that makes system calls all the time would otherwise spend a good part of its time there (measured: 18 %). */
+    if (heard())
+        return 1;
+    if (saves_asked && __atomic_exchange_n(&saves_asked, 0, __ATOMIC_SEQ_CST))
+        saves_out();
     __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(before));
-    user.calls++;
-    user_host_mark = (uint32_t)user.calls << 12 | (x[8] & 0xfff);
     if (before >= user.tick_due) {
         uint64_t hz;
 
@@ -1495,14 +2292,27 @@ static int64_t system_call(uint64_t *x)
         user_host_stage = 2;
         if (user_host_tick && user_host_tick()) {
             kprintf("[USER] the program is stopped: its core has other work\n");
+            user.reason = USER_STOPPED;
             leave(-2);
-            return 0;
+            return 1;
         }
         user_host_stage = 1;
         __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(after));
         user.tick_ticks += after - before;
         user.tick_due = after + hz / 4000;
     }
+    return 0;
+}
+
+static int64_t system_call(uint64_t *x)
+{
+    struct file *f;
+    int file;
+
+    user.calls++;
+    user_host_mark = (uint32_t)user.calls << 12 | (x[8] & 0xfff);
+    if (service())
+        return 0;
 #if USER_BO_MB
     if (gpu.renders || gpu.show.on)     /* pictures move on: the next is started, one that waited goes to the screen */
         gpu_step(0);
@@ -1512,7 +2322,8 @@ static int64_t system_call(uint64_t *x)
         case 66: {  /* writev */
             int64_t total = 0;
 
-            if (x[0] != 1 && x[0] != 2)
+            f = file_of(x[0]);
+            if ((uint32_t)x[0] != 1 && (uint32_t)x[0] != 2 && (!f || f->type != '0' || !(user.fd[(uint32_t)x[0]].mode & 3)))
                 return -EBADF;
             for (uint64_t i = 0; i < (x[8] == 64 ? 1 : x[2]); i++) {
                 const uint8_t *v = x[8] == 64 ? NULL : at(x[1] + 16 * i, 16);
@@ -1521,17 +2332,122 @@ static int64_t system_call(uint64_t *x)
 
                 if (!text || (x[8] == 66 && !v))
                     return -EFAULT;
-                console(text, length);
+                if (f) {
+                    const int fd = (uint32_t)x[0];
+                    const int64_t done = store(f, user.fd[fd].mode & 4 ? f->size : user.fd[fd].at, text, length);
+
+                    if (done < 0)
+                        return total ? total : done;
+                    user.fd[fd].at = (user.fd[fd].mode & 4 ? f->size : user.fd[fd].at + length);
+                } else
+                    console(text, length);
                 total += length;
             }
             return total;
         }
+        case 68: {  /* pwrite64 */
+            const uint8_t *from = at(x[1], x[2]);
+
+            if (!(f = file_of(x[0])) || f->type != '0' || !(user.fd[(uint32_t)x[0]].mode & 3))
+                return -EBADF;
+            return from ? store(f, x[3], from, x[2]) : -EFAULT;
+        }
+        case 46:    /* ftruncate */
+            if (!(f = file_of(x[0])) || f->type != '0' || !(user.fd[(uint32_t)x[0]].mode & 3))
+                return -EBADF;
+            if (x[1] > f->size)
+                return store(f, f->size, NULL, x[1] - f->size) < 0 ? -ENOSPC : 0;
+            f->size = x[1];
+            changed(f);
+            return 0;
+        case 34: {  /* mkdirat */
+            char name[PATH];
+
+            if (!new_name(x[0], x[1], name))
+                return -ENOENT;
+            file = add(name, '5');
+            return file < 0 ? file : 0;
+        }
+        case 35:    /* unlinkat; with AT_REMOVEDIR a directory, which has to be empty */
+            file = named(x[0], x[1], 0);
+            if (file <= 0)
+                return file < 0 ? -ENOENT : -EPERM;
+            f = &user.file[file];
+            if (f->type == '3' || (f->type == '5') != !!(x[2] & 0x200))
+                return f->type == '3' ? -EPERM : f->type == '5' ? -EISDIR : -ENOTDIR;
+            if (f->type == '5' && (has_inside(f) || file == user.saves))
+                return -ENOTEMPTY;
+            changed(f);
+            f->type = 0;        /* a descriptor still open on it reads nothing more */
+            return 0;
+        case 38: case 276: {    /* renameat, renameat2: the entry gets the new name, and what is inside a directory with it */
+            char name[PATH];
+            int over, old, parent, slash;
+
+            file = named(x[0], x[1], 0);
+            if (file <= 0 || !new_name(x[2], x[3], name))
+                return -ENOENT;
+            f = &user.file[file];
+            old = strlen(f->name);
+            for (slash = strlen(name); slash > 0 && name[slash] != '/'; slash--) ;
+            parent = lookup(name, slash);
+            if (parent < 0 || user.file[parent].type != '5')
+                return parent < 0 ? -ENOENT : -ENOTDIR;
+            if (f->type == '3' || file == user.saves || (same(name, f->name, old) && name[old] == '/'))
+                return f->type == '3' || file == user.saves ? -EPERM : -EINVAL;     /* not into itself */
+            over = lookup(name, strlen(name));
+            if (over == file)
+                return 0;
+            if (over >= 0 && ((user.file[over].type == '5') != (f->type == '5') || user.file[over].type == '3' || over == user.saves))
+                return user.file[over].type == '5' ? -EISDIR : -ENOTDIR;
+            if (over >= 0 && user.file[over].type == '5' && has_inside(&user.file[over]))
+                return -ENOTEMPTY;
+            /* the names first: if they do not fit, nothing has changed */
+            for (int i = 1, first = 1; i < user.files; i++) {
+                struct file *e = &user.file[i];
+                const char *own;
+
+                if (!e->type || !same(e->name, f->name, old) || (e->name[old] && e->name[old] != '/') || (e != f && f->type != '5'))
+                    continue;
+                if (first) {    /* how much all of them need */
+                    unsigned need = 0;
+
+                    for (int k = 1; k < user.files; k++)
+                        if (user.file[k].type && same(user.file[k].name, f->name, old) && (!user.file[k].name[old] || user.file[k].name[old] == '/'))
+                            need += strlen(name) + strlen(user.file[k].name) - old + 1;
+                    if (need > sizeof(user.names) - user.names_used)
+                        return -ENOSPC;
+                    first = 0;
+                    if (over >= 0) {
+                        changed(&user.file[over]);
+                        user.file[over].type = 0;
+                    }
+                    changed(f);
+                }
+                if (e == f)
+                    continue;       /* last: the others are found by its old name */
+                own = keep(name, strlen(name), e->name + old + 1, strlen(e->name + old + 1));
+                e->name = own;
+            }
+            f->name = keep(name, strlen(name), "", 0);
+            changed(f);
+            return 0;
+        }
+        case 82: case 83:               /* fsync, fdatasync: there is no disk */
+        case 52: case 53: case 54: case 55: case 88:    /* modes, owners, times: not kept */
+            return 0;
         case 93: case 94:   /* exit, exit_group */
             leave((int)x[0]);
             return 0;
-        case 214:   /* brk */
-            if (x[0] >= user.brk_min && x[0] <= user.map)
+        case 214:   /* brk. What the break gives back is clear when it comes again, as on Linux: the C library's
+                       calloc counts on it and does not clear memory that is new from the break. */
+            if (x[0] >= user.brk_min && x[0] <= user.map) {
+                const uint64_t from = (x[0] + 0xfff) & ~0xfffull;
+
+                if (from < user.brk)
+                    clear(from, user.brk - from);
                 user.brk = x[0];
+            }
             if (user.brk > user.brk_most)
                 user.brk_most = user.brk;
             return user.brk;
@@ -1540,12 +2456,44 @@ static int64_t system_call(uint64_t *x)
         case 215: case 226: case 233:   /* munmap, mprotect, madvise */
             return 0;
 
-        case 56:    /* openat */
+        case 56: {  /* openat: O_CREAT 0100, O_EXCL 0200, O_TRUNC 01000, O_APPEND 02000 */
+            const int mode = x[2] & 3;
+            int made = 0, fd;
+
             file = named(x[0], x[1], 1);
-            return file < 0 ? -ENOENT : open_fd(file);
+            if (file >= 0 && (x[2] & 0300) == 0300)
+                return -EEXIST;
+            if (file < 0 && (x[2] & 0100)) {
+                char name[PATH];
+
+                if (!new_name(x[0], x[1], name))
+                    return -ENOENT;
+                file = add(name, '0');
+                if (file < 0)
+                    return file;
+                made = 1;
+            }
+            if (file < 0)
+                return -ENOENT;
+            f = &user.file[file];
+            if (mode && f->type == '5')
+                return -EISDIR;
+            fd = open_fd(file);
+            if (fd < 0 || f->type != '0')
+                return fd;
+            user.fd[fd].mode = mode | (x[2] & 02000 ? 4 : 0);
+            if (mode) {
+                writer(f, made);
+                if ((x[2] & 01000) && f->size) {
+                    f->size = 0;
+                    changed(f);
+                }
+            }
+            return fd;
+        }
         case 57:    /* close */
             if ((uint32_t)x[0] >= 3 && (uint32_t)x[0] < FDS)
-                user.fd[(uint32_t)x[0]].file = 0;
+                closed((uint32_t)x[0]);
             return 0;
         case 25:    /* fcntl: a copy of the descriptor (F_DUPFD, F_DUPFD_CLOEXEC), everything else is taken as done */
             if (x[1] != 0 && x[1] != 1030)
@@ -1553,8 +2501,12 @@ static int64_t system_call(uint64_t *x)
             if (!(f = file_of(x[0])))
                 return -EBADF;
             file = open_fd(f - user.file);
-            if (file >= 0)
+            if (file >= 0) {
                 user.fd[file].at = user.fd[x[0]].at;
+                user.fd[file].mode = user.fd[x[0]].mode;
+                if (user.fd[file].mode & 3)
+                    writer(f, 0);
+            }
             return file;
         case 63:    /* read */
         case 67: {  /* pread64 */
@@ -1613,7 +2565,7 @@ static int64_t system_call(uint64_t *x)
                 unsigned length, record;
                 uint8_t *to;
 
-                if (!e->name[0] || strlen(e->name) <= dir || !same(e->name, f->name, dir) || (dir && e->name[dir] != '/'))
+                if (!e->type || !e->name[0] || strlen(e->name) <= dir || !same(e->name, f->name, dir) || (dir && e->name[dir] != '/'))
                     continue;
                 tail = e->name + dir + (dir ? 1 : 0);
                 length = strlen(tail);
@@ -1652,7 +2604,8 @@ static int64_t system_call(uint64_t *x)
             ns = le(ts, 8) ? 10000000 : le(ts + 8, 8) < 10000000 ? le(ts + 8, 8) : 10000000;
             __asm__ volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0":"=r"(start), "=r"(hz));
             do {
-                if (user_host_tick && user_host_tick()) {
+                if ((user_host_tick && user_host_tick()) || TOLD_TO_END) {
+                    user.reason = USER_STOPPED;
                     leave(-2);
                     break;
                 }
@@ -1660,14 +2613,15 @@ static int64_t system_call(uint64_t *x)
             } while ((now - start) * 1000000000ull / hz < ns);
             return 0;
         }
-        case 113: { /* clock_gettime: every clock is the time since the Pi started */
+        case 113: { /* clock_gettime: every clock is the time since the Pi started; the two of the calendar (0 and
+                       5, the coarse one the C library's time() asks) have what the platform said added */
             uint8_t *ts = at(x[1], 16);
             uint64_t ticks, hz;
 
             if (!ts)
                 return -EFAULT;
             __asm__ volatile("mrs %0, CNTPCT_EL0; mrs %1, CNTFRQ_EL0":"=r"(ticks), "=r"(hz));
-            put_le(ts, ticks / hz, 8);
+            put_le(ts, ticks / hz + (x[0] == 0 || x[0] == 5 ? __atomic_load_n(&calendar, __ATOMIC_SEQ_CST) : 0), 8);
             put_le(ts + 8, (ticks % hz) * 1000000000ull / hz, 8);
             return 0;
         }
@@ -1709,6 +2663,8 @@ static int64_t system_call(uint64_t *x)
             return 0;
         case 29:    /* ioctl: the V3D device; no file is a terminal */
             f = file_of((uint32_t)x[0]);    /* a descriptor is 32 bits; the rest of the register is not the caller's to set */
+            if (f && f->type == '3' && (f->device >> 8) == PLAY_DEVICE_MAJOR)
+                return play((uint32_t)x[1], x[2]);
             if (!f || f->type != '3' || (f->device >> 8) != 226)
                 kprintf("[USER] ioctl %x on descriptor %x%08x: %s\n", (unsigned)x[1], (unsigned)(x[0] >> 32), (unsigned)x[0],
                         f ? "not the V3D device" : "not open");
@@ -1723,7 +2679,7 @@ static int64_t system_call(uint64_t *x)
                 return result;
             }
 #endif
-            return f && f->type == '3' && (f->device >> 8) == 226 ? v3d(x[1], x[2], f - user.file) : -ENOTTY;
+            return f && f->type == '3' && (f->device >> 8) == 226 && (user.gpu || !USER_BO_MB) ? v3d(x[1], x[2], f - user.file) : -ENOTTY;
         case 73: {  /* ppoll: every descriptor is ready for what is asked of it, once the picture being drawn is drawn */
             uint8_t *fds = at(x[0], x[1] * 8);
 
@@ -1741,6 +2697,19 @@ static int64_t system_call(uint64_t *x)
     }
     kprintf("[USER] system call %d is not there\n", (int)x[8]);
     return -ENOSYS;
+}
+
+/* Back to the program, or into the firmware where it entered the program if the program is leaving */
+static void resume(uint64_t *ctx)
+{
+    if (user.state == 2) {
+        ctx[0] = user.code;
+        __asm__ volatile("msr ELR_EL1, %0; msr SPSR_EL1, %1"::"r"((uint64_t)(uintptr_t)user_back), "r"(user_save[13]));
+    }
+    else {
+        __asm__ volatile("mrs %0, CNTPCT_EL0":"=r"(user.left));
+        __asm__ volatile("msr TTBR0_EL1, %0; isb"::"r"(user.ttbr));
+    }
 }
 
 int user_host_exception(uint64_t *ctx)
@@ -1761,18 +2730,52 @@ int user_host_exception(uint64_t *ctx)
         ctx[0] = system_call(ctx);
         user_host_stage = 0;
     }
+    else if (user.pool && ((esr >> 26) == 0x24 || (esr >> 26) == 0x20) && (esr & 0x3c) == 0x04 && inside(far, 1) &&
+             !user.unit[(far - USER_BASE) / USER_UNIT]) {
+        /* memory on demand: a translation fault of the program where the block has no unit yet */
+        user_host_stage = 1;
+        user.faults++;
+        unit_new((far - USER_BASE) / USER_UNIT);
+        user_host_stage = 0;
+    }
     else {
+#ifdef CM4_MESA_PROFILE
+        extern void cm4_gl_event(const char *,const uint64_t *,unsigned);
+        const uint64_t fault[]={esr,elr,far,user.shown,user.map,user.brk,user.buffers};
+        cm4_gl_event("GLFAULT ",fault,sizeof fault/sizeof *fault);
+#endif
         kprintf("[USER] fault: ESR=%p ELR=%p FAR=%p\n", (void *)esr, (void *)elr, (void *)far);
+        user.reason = USER_FAULT;
         leave(-1);
     }
 
-    if (user.state == 2) {      /* return into the firmware where it entered the program */
-        ctx[0] = user.code;
-        __asm__ volatile("msr ELR_EL1, %0; msr SPSR_EL1, %1"::"r"((uint64_t)(uintptr_t)user_back), "r"(user_save[13]));
-    }
-    else {
-        __asm__ volatile("msr TTBR0_EL1, %0; isb"::"r"(user.ttbr));
-    }
+    resume(ctx);
+    return 1;
+}
+
+/* From the vector for interrupts of the lower level, where the platform lets programs run with interrupts on
+   (user_host_irq): 1 if it was the program that was interrupted. An interrupt comes between any two instructions
+   of the program: the vector keeps all of the program's registers around this call, as it does around
+   user_host_exception(). Only short work is done here: the platform's own for the interrupt's source, and hearing
+   the word to end. The core's other work (tick) stays with the system calls: it may wait for a disk or the GPU. */
+int user_host_interrupt(uint64_t *ctx)
+{
+    uint64_t core;
+
+    __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(core));
+#ifdef CORE_2711
+    core = direct_cpu_id(core);
+#endif
+    if (user.state != 1 || core != user.core)
+        return 0;
+    __asm__ volatile("msr TTBR0_EL1, %0; isb"::"r"(user.shared));
+    user_host_stage = 1;
+    if (user_host_irq)
+        user_host_irq();
+    user.interrupts++;
+    heard();
+    user_host_stage = 0;
+    resume(ctx);
     return 1;
 }
 

@@ -11,7 +11,7 @@
 #include "card-base.h"
 
 #define NAME "AmigaPPCRTG.card"
-#define ID NAME " 53.5"
+#define ID NAME " 53.6"
 
 /*
  * HDMI port of the Blizzard PPC model of the AmigaPPC fork of Emu68
@@ -129,7 +129,7 @@ static void pan(struct BoardInfo *b, UBYTE *addr, UWORD width, WORD x, WORD y, R
 /*
  * Rectangles in the video memory are filled, copied and inverted by native
  * code of the ARM side (src/boards/rtg.c). Everything else, small ones and
- * what the port refuses go to the software of Picasso96.
+ * what the port refuses are handled locally.
  */
 static struct ExecIFace *sys;
 static BOOL draw(uint32_t op, uint32_t src, uint32_t dst, uint32_t src_pitch, uint32_t dst_pitch,
@@ -199,7 +199,6 @@ static struct {
     void (*fill)(struct BoardInfo *, struct RenderInfo *, WORD, WORD, WORD, WORD, ULONG, UBYTE, RGBFTYPE);
     void (*invert)(struct BoardInfo *, struct RenderInfo *, WORD, WORD, WORD, WORD, UBYTE, RGBFTYPE);
     void (*blit)(struct BoardInfo *, struct RenderInfo *, WORD, WORD, WORD, WORD, WORD, WORD, UBYTE, RGBFTYPE);
-    void (*complete)(struct BoardInfo *, struct RenderInfo *, struct RenderInfo *, WORD, WORD, WORD, WORD, WORD, WORD, UBYTE, RGBFTYPE);
 } soft;
 #ifdef DRAW_STATS
 /* Diagnostics: what went to the software of Picasso96. hook, in video memory, raster operation, format */
@@ -230,16 +229,87 @@ static void blit_rect(struct BoardInfo *b, struct RenderInfo *r, WORD sx, WORD s
     if (from >= 0 && to >= 0) draw_any(DRAW_COPY, from, to, r->BytesPerRow, r->BytesPerRow, w * bytes_per_pixel(fmt), h, 0);
     else { stat(3, r, 0, fmt); soft.blit(b, r, sx, sy, dx, dy, w, h, mask, fmt); }
 }
+/* Only for disjoint rows of whole 32-byte groups. On CM4 the PPC JIT streams these
+ * faster than Exec CopyMem or a full-frame backwards ARM transfer. */
+static void copy_words(uint8_t *dst, const uint8_t *src, unsigned n)
+{
+    typedef uint32_t word __attribute__((may_alias,aligned(1)));
+    const word *a = (const word *)src;
+    word *b = (word *)dst;
+    for (unsigned k = 0; k < n / 4; k += 8) {
+        word u=a[k], v=a[k+1], w=a[k+2], x=a[k+3];
+        b[k]=u; b[k+1]=v; b[k+2]=w; b[k+3]=x;
+        u=a[k+4]; v=a[k+5]; w=a[k+6]; x=a[k+7];
+        b[k+4]=u; b[k+5]=v; b[k+6]=w; b[k+7]=x;
+    }
+}
 static void blit_rect_complete(struct BoardInfo *b, struct RenderInfo *s, struct RenderInfo *d, WORD sx, WORD sy, WORD dx, WORD dy,
                                WORD w, WORD h, UBYTE minterm, RGBFTYPE fmt)
 {
-    /* 0xc: plain copy; the other raster operations are rare. Areas of two bitmaps do not overlap. */
-    int32_t from = minterm == 0xc ? place(s, sx, sy, w, h, fmt) : -1, to = place(d, dx, dy, w, h, fmt);
-    if (from >= 0 && to >= 0 && (s->Memory == d->Memory ? s->BytesPerRow == d->BytesPerRow : 1))
-        draw_any(DRAW_COPY, from, to, s->BytesPerRow, d->BytesPerRow, w * bytes_per_pixel(fmt), h, 0);
-    else {
-        stat(4 + (s && (uintptr_t)s->Memory - (uintptr_t)port.vram < VRAM), d, minterm, fmt);
-        soft.complete(b, s, d, sx, sy, dx, dy, w, h, minterm, fmt);
+    /* The complete hook's OS4 wrapper is longer than native() supports.
+     * Implement all 16 two-input raster operations without entering it. */
+    if (!s || !d || !s->Memory || !d->Memory || w <= 0 || h <= 0 ||
+        sx < 0 || sy < 0 || dx < 0 || dy < 0 || minterm > 15 || minterm == 10) return;
+    uint32_t size = pixel_bytes(fmt), bytes = w * size;
+    int sp = s->BytesPerRow, dp = d->BytesPerRow;
+    if (sp <= 0 || dp <= 0 || (sx + w) * size > (unsigned)sp || (dx + w) * size > (unsigned)dp) return;
+    /* Do not let an invalid VRAM rectangle escape through the software
+     * path. A system-memory RenderInfo is bounded by the caller. */
+    uintptr_t so = (uintptr_t)s->Memory - (uintptr_t)port.vram;
+    uintptr_t doff = (uintptr_t)d->Memory - (uintptr_t)port.vram;
+    if ((so < VRAM && so + (uint64_t)(sy+h-1)*sp + (sx+w)*size > VRAM) ||
+        (doff < VRAM && doff + (uint64_t)(dy+h-1)*dp + (dx+w)*size > VRAM)) return;
+    uint8_t *src = (uint8_t *)s->Memory + sy * sp + sx * size;
+    uint8_t *dst = (uint8_t *)d->Memory + dy * dp + dx * size;
+    uintptr_t a = (uintptr_t)src, z = (uintptr_t)dst;
+    BOOL separate = a + (uint64_t)(h-1)*sp + bytes <= z || z + (uint64_t)(h-1)*dp + bytes <= a;
+    /* Disjoint bitmap upload. Old firmware refuses differing strides
+     * without writing, so preserve the per-line software fallback. */
+    if (minterm == 12 && separate && sp != dp && bytes * h >= 4096) {
+        int32_t from = place(s,sx,sy,w,h,fmt), to = place(d,dx,dy,w,h,fmt);
+        if (from >= 0 && to >= 0) {
+            /* The destination X coordinate can be odd in RGB565PC.
+             * Use alignment-safe accesses, without reading past the line. */
+            if (!(bytes & 31) && bytes * h <= 8192) {
+                for (int i=0; i<h; i++) copy_words(dst+i*dp, src+i*sp, bytes);
+                return;
+            }
+            if (draw(DRAW_COPY, from, to, sp, dp, bytes, h, 0)) return;
+        }
+    }
+    if (minterm == 12 && sp == dp) {
+        int32_t from = place(s,sx,sy,w,h,fmt), to = place(d,dx,dy,w,h,fmt);
+        if (from >= 0 && to >= 0) {
+            if (separate && !((a | z | sp) & 3) && !(bytes & 31) && bytes == (unsigned)sp) {
+                copy_words(dst, src, bytes * h);
+            } else if (separate && !((a | z | sp) & 3) && !(bytes & 31) && bytes * h <= 8192) {
+                for (int i=0; i<h; i++) copy_words(dst+i*dp, src+i*sp, bytes);
+            } else {
+                draw_any(DRAW_COPY, from, to, sp, dp, bytes, h, 0);
+            }
+            return;
+        }
+    }
+    stat(4, d, minterm, fmt);
+    /* With unequal strides the direction may change mid-rectangle.
+     * Visit rows moving down in address order first, then rows moving
+     * up in reverse order. Destination rows never overlap each other. */
+    int passes = separate ? 1 : 2;
+    for (int i = 0; i < passes*h; i++) {
+        BOOL back = i >= h;
+        int row = back ? 2*h-1-i : i;
+        uint8_t *in = src + row*sp, *out = dst + row*dp;
+        if (!separate && ((uintptr_t)out > (uintptr_t)in) != back) continue;
+        if (minterm == 12 && separate) {
+            sys->CopyMem(sys,in,out,bytes);
+            continue;
+        }
+        for (unsigned j = 0; j < bytes; j++) {
+            unsigned k = back ? bytes-1-j : j;
+            unsigned x = in[k], y = out[k];
+            out[k] = ((minterm & 1) ? ~x & ~y : 0) | ((minterm & 2) ? ~x & y : 0) |
+                     ((minterm & 4) ? x & ~y : 0) | ((minterm & 8) ? x & y : 0);
+        }
     }
 }
 static APTR memory(struct BoardInfo *b, APTR p, RGBFTYPE f) { (void)b; (void)f; return p; }
@@ -370,8 +440,7 @@ static BOOL init_card(struct Interface *self, struct BoardInfo *b, char **toolty
     USE_DEFAULT(BlitTemplate);
     USE_DEFAULT(BlitPattern);
     USE_DEFAULT(DrawLine);
-    if ((soft.complete = native(b->BlitRectNoMaskCompleteDefault))) b->BlitRectNoMaskComplete = blit_rect_complete;
-    else USE_DEFAULT(BlitRectNoMaskComplete);
+    b->BlitRectNoMaskComplete = blit_rect_complete;
     USE_DEFAULT(BlitPlanar2Direct);
     USE_DEFAULT(EnableSoftSprite);
 #undef USE_DEFAULT
@@ -389,7 +458,7 @@ static struct card_base *init(struct card_base *base, BPTR seg, struct ExecIFace
     lib->lib_Node.ln_Type = NT_LIBRARY;
     lib->lib_Node.ln_Name = (STRPTR)NAME;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
-    lib->lib_Version = 53; lib->lib_Revision = 5; lib->lib_IdString = (STRPTR)ID;
+    lib->lib_Version = 53; lib->lib_Revision = 6; lib->lib_IdString = (STRPTR)ID;
     base->exec = exec; base->owner = 0;
     return base;
 }

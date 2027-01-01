@@ -48,13 +48,19 @@ void setup(void)
     SET(ttbr0_el1,lo); SET(ttbr1_el1,hi);
 #ifdef D22
     SET(mair_el1,0x44ff04);
+#ifndef CM4_MESA
     hi[TBL(0xffffffb000000000ull)]=0x53107003;
     *(uint64_t*)0x53107000=0x53108003;
     for(unsigned i=0;i<10;i++)
         ((uint64_t*)0x53108000)[i]=(0x1002000703ull+((i<4?i:i+4)<<12))|(3ull<<53);
     ((uint64_t*)0x53108000)[12]=0x1002030703ull|(3ull<<53);
+#endif
 #else
     SET(mair_el1,0xff04);
+#endif
+#ifdef CM4_RUN
+    /* BCM2711 GIC is in the top GiB, separate from the RAM banks. */
+    hi[TBL(HI+GICD_PA)]=0xc0000701ull|(3ull<<53);
 #endif
 #ifdef CORE_2712
 #ifdef D17
@@ -96,11 +102,12 @@ static void put(char c){
 static void say(const char*s){while(*s)put(*s++);}
 static void hex(uint64_t a){for(int i=60;i>=0;i-=4) put("0123456789abcdef"[(a>>i)&15]);put(' ');}
 static void stop(void){say("STOP\n");for(;;)asm volatile("wfe");}
+#ifdef RTG_STATS
+static unsigned stat_faults,stat_mem,stat_far[4096];    /* data aborts and where: read through the card's port */
+#endif
 uint64_t ppc_real_ttbr;
 uint8_t host_flags;
 extern void *tlsf;
-void *dt_find_node(const char *p){return 0;}
-unsigned dt_get_property_value_u32(void*p,const char*s,unsigned def,int i){return s[4]=='j'?64:def;}
 void kprintf(const char*s,...){(void)s;}
 extern void bzero(void*,size_t);
 void *alloc(size_t n) asm("_Znwm");
@@ -129,15 +136,25 @@ static uint64_t draw26,io26;
 #define NOW26() GET(cntpct_el0)
 static void frame26(void);
 #endif
+#ifdef DIRECT_W4
+#include "../../whdload/w4/layout.h"
+#include "../../whdload/w4/pages.inc"
+#endif
 static uint64_t table(void){
 #ifdef D22
-#ifdef CORE_2711
+#ifdef W4_MODEL
+    if(1){
+#elif defined(CORE_2711)
     if((GET(mpidr_el1)&255)==3){
 #else
     if(((GET(mpidr_el1)>>8)&255)==3){
 #endif
         static unsigned gl=0x53110000;
+#ifdef DIRECT_W4
+        if(gl>=W4_L2)stop();
+#else
         if(gl>=0x53200000)stop();
+#endif
         gl+=4096;return gl-4096;
     }
 #endif
@@ -150,7 +167,13 @@ static uint64_t table(void){
     p+=4096;
     return p;
 }
-uint64_t mmu_ttbr_new(int id){return table()|((uint64_t)id<<48);}
+uint64_t mmu_ttbr_new(int id){
+    uint64_t r=table()|((uint64_t)id<<48);
+#ifdef DIRECT_W4
+    if(id==0x21)w4_root=r;
+#endif
+    return r;
+}
 static uint64_t *slot(uint64_t root,uintptr_t va,int create){
     for(int shift=30;;shift-=9){
         uint64_t *p=AT(root&PAGE)+((va>>shift)&511);
@@ -165,6 +188,9 @@ static void invalidate(uint64_t r,uintptr_t a){
 }
 int mmu_root_map(uint64_t r,uintptr_t a,uint64_t d,uint64_t size){
 #ifdef D22
+#ifdef DIRECT_W4
+    if((r>>48)==0x21)return -1; /* demand only, never expose arbitrary shared pages */
+#endif
     if((r>>48)==0x20){
         extern int gl_map(uint64_t,uintptr_t,uint64_t,uint64_t);
         return gl_map(r,a,d,size);
@@ -203,14 +229,20 @@ static volatile uint8_t *cpu;
 static unsigned video_translate(unsigned va){
     return dma_page(direct_sr(cpu,16),direct_sr(cpu,va>>28),va,group);
 }
-#ifdef D22
+#if defined(D22) || defined(CM4_COMP)
 #define DIRECT_GPU_PAGES
 #endif
 #ifdef D31
 #include "../../amipi-core/d31/host.inc"
 #endif
 #include "rtg.h"
-#ifdef D19
+#ifdef CM4_COMP
+#include "../../amipi-core/c2/compose.h"
+#ifdef CM4_V42
+#include "../../amipi-core/c2/v42.inc"
+#endif
+#endif
+#if defined(D19) || defined(CM4_RUN)
 #ifdef D22
 #include "../../amipi-core/d22/gl.inc"
 #ifdef D26
@@ -294,6 +326,15 @@ static unsigned submit32(const unsigned *cmd){
     return rc;
 }
 #endif
+#ifdef CM4_E78
+static unsigned tick78(void){
+    uint64_t t;
+    asm volatile("isb; mrs %0,cntpct_el0":"=r"(t)::"memory");
+    return t;
+}
+#define TICK78 tick78
+#include "../../cm4-e78/probe.h"
+#endif
 static unsigned rtg(unsigned off,unsigned val,int wr){
 #ifdef D27
 #ifdef D28
@@ -308,20 +349,97 @@ static unsigned rtg(unsigned off,unsigned val,int wr){
     if(off>=0xdc && off<=0xec)return port30(A30,off,val,wr,&sel30);
 #endif
     struct Video *v=(void*)AT(0x68100000);
+#ifdef RTG_STATS
+    /* For measurements: ticks of the last frame's copy and of the longest of 60, rectangles drawn and refused */
+    static unsigned draw_ticks,draw_kib;
+    if(wr && off==0x68){*(volatile unsigned*)AT(0x68201088)=val;return 0;}     /* 1: the display core rests */
+    extern unsigned stat_ring[65536],stat_n;
+    static unsigned sel;        /* 0x6c written: n+1 reads sample n there, 65537 their count, ~0 forgets them */
+    if(wr && off==0x6c){if(val==~0u)stat_n=val=0;sel=val;return 0;}
+#ifdef CM4_E78
+    if(!wr && off==0x6c && (sel>>16)==0xe778)return run78(v,sel&65535);
+#endif
+#ifdef CM4_E9_AB
+    if(!wr && off==0x6c && sel>=0xe7090001u && sel<=0xe7090004u){
+        copy_mode4=sel&7;return 0xe900+copy_mode4;
+    }
+#endif
+#ifdef CM4_RUN
+#ifdef CM4_HVS
+    if(!wr && off==0x6c && sel==0xe1340041u){
+        *(volatile unsigned*)AT(0x68201efc)=__builtin_bswap32(1u);
+        return 1;
+    }
+#endif
+    if(!wr && off==0x6c && (sel>>6)==(0xe1340000u>>6))
+        return __builtin_bswap32(((volatile unsigned*)AT(0x68201e00))[sel&63]);
+#endif
+    if(!wr && off==0x6c && sel)return sel<=65536?stat_ring[sel-1]:sel==65537?stat_n:sel==0x30000?stat_faults:sel==0x30001?stat_mem:sel==0x30002?*(volatile unsigned*)AT(0x68201000):stat_far[sel&4095];
+    if(!wr && off>=0x68 && off<=0x7c)
+        return off==0x68?*(volatile unsigned*)AT(0x68201080):off==0x6c?*(volatile unsigned*)AT(0x68201084):
+               off==0x70?v->draws:off==0x74?v->rejected:off==0x78?draw_ticks:draw_kib;
+    uint64_t t0;asm volatile("mrs %0,cntpct_el0":"=r"(t0));
+#endif
+#ifdef CM4_COMP
+    static unsigned args4[9],query4;
+    if(off>=0xa0 && off<=0xd0)return comp32(args4,off,val,wr,v->mapped,submit4);
+    if(off==0x50){
+        if(wr)query4=val;
+        if(query4>=0x7150 && query4<=0x715a)return comp4stats[query4-0x7150];
+#ifndef CM4_V42
+        return 0;
+#endif
+    }
+#ifdef CM4_V42
+#ifdef DIRECT_W4
+    if(off>=0x44 && off<=0x50 && w4_busy())return off==0x4c?1:0;
+#endif
+    if(off>=0x44 && off<=0x50)return gpu_port(v,off,val,wr);
+#endif
+#endif
 #ifdef D18
     static unsigned epoch;
     volatile unsigned *seq=(void*)AT(0x68201050);
     int change=wr && off>=8 && off<=28;
     if(change){*seq=__builtin_bswap32(++epoch);asm volatile("dmb ishst":::"memory");}
+#if defined(CM4_HVS) || defined(CM5_HVS)
+    /* Halt publication during a VRAM page replacement. CPU2 detaches
+     * the old list and waits for the next field before releasing it. */
+    if(change && off==8){
+        volatile unsigned *lease=(void*)AT(0x68201ef8);
+        asm volatile("dmb ish":::"memory");
+        if(*lease){
+            uint64_t limit=GET(cntpct_el0)+GET(cntfrq_el0)/12;
+            while(*lease && GET(cntpct_el0)<limit)asm volatile("yield");
+            if(*lease){
+                v->reg[2]=v->reg[7]=0;v->misses++;
+                __atomic_store_n(seq,__builtin_bswap32(++epoch),__ATOMIC_RELEASE);
+                return 0;
+            }
+        }
+    }
+#endif
 #endif
 #ifdef D22
 #ifdef D32
     static unsigned args32[9];
     if(off>=0xa0 && off<=0xd0)return comp32(args32,off,val,wr,v->mapped,submit32);
 #endif
+#ifdef DIRECT_W4
+    if(off>=0x44 && off<=0x50 && w4_busy())return off==0x4c?1:0;
+#endif
     if(off>=0x44 && off<=0x50)return gpu_port(v,off,val,wr);
 #endif
     unsigned result=video_io(v,off,val,wr);
+#ifdef RTG_STATS
+    if(wr && off==0x3c){        /* time and size of the rectangles the firmware draws */
+        uint64_t t1;asm volatile("mrs %0,cntpct_el0":"=r"(t1));
+#ifdef CM4_E78
+        record78(v,val,v->reg[15]);
+#endif
+        draw_ticks+=t1-t0;draw_kib+=(uint64_t)v->reg[12]*v->reg[13]>>10;
+    }
+#endif
 #ifdef D18
     if(change){asm volatile("dmb ishst":::"memory");*seq=__builtin_bswap32(++epoch);}
 #endif
@@ -389,7 +507,7 @@ void start_be(void){
     *(volatile unsigned*)AT(0x68201040)=__builtin_bswap32(2);
 #endif
     say("AmiPi Core BE JIT 603e\n");
-    globals.ppc_jit_virt_base=(void*)JIT;
+    direct_jit_base=(void*)JIT;
     tlsf=tlsf_init_with_memory(AT(0x58000000),0x4000000);
     for(void (**p)(void)=ctors;p<endctors;p++)(*p)();
 #ifdef D13
@@ -432,7 +550,7 @@ void direct_poll(volatile uint8_t *ctx,unsigned pc){
     asm volatile("isb; msr daifclr,#2":::"memory");
     say("PPC entry ");hex(pc);put(10);
 }
-#if (defined(D10) && !defined(D12)) || defined(D16)
+#if (defined(D10) && !defined(D12)) || defined(D16) || defined(CM4_RUN)
 #include "input.inc"
 #endif
 void tick(unsigned pc){
@@ -484,10 +602,19 @@ void tick(unsigned pc){
     }
 #endif
 #endif
+#ifdef CM4_RUN
+    if(id==27){
+        input_tick(ns());
+        volatile unsigned *stats=(void*)AT(0x68230010);
+        stats[0]=n;stats[1]=dec;stats[2]=ext;stats[3]=reads;stats[4]=writes;stats[5]=transactions;
+        stats[6]=cow_hits;stats[7]=cow_used;stats[8]=errors4;
+    }
+#else
     if(id==27 && prompts>=3 && !(__builtin_bswap32(GIC(UART_PA+24))&16)){
         uint8_t c=__builtin_bswap32(GIC(UART_PA));
         queue_op(&rx,true,c==13?10:c);
     }
+#endif
 #elif defined(D10)
     if(id==27)input_tick(ns());
 #endif
@@ -548,10 +675,16 @@ static void custom(unsigned off,unsigned size,unsigned v){
     }
 }
 extern int PPCDataAbortBody(uint64_t*,uint64_t,uint64_t,uint64_t*);
+#ifdef W5_BRIDGE
+#include "../../whdload/w5/bridge.inc"
+#endif
 void fault(uint64_t *f,uint64_t pc,uint64_t esr,uint64_t a){
 #ifdef D26
     uint64_t start26=NOW26();
     profile.aborts++;
+#endif
+#ifdef RTG_STATS
+    stat_faults++;if((a>>16)!=0xf7)stat_far[stat_mem++&4095]=a;      /* the ports apart */
 #endif
     static unsigned faults; if(!prompts && !(faults++&0x3ffff)){say("ABORT ");hex(a);hex(pc);hex(f[18]);put(10);}
     if(esr>>26==0x25 && PPCDataAbortBody(f,pc,esr,&a)){
@@ -566,12 +699,21 @@ void fault(uint64_t *f,uint64_t pc,uint64_t esr,uint64_t a){
         uint32_t v=r==31?0:f[r];
         if(transactions++<30){say("IO ");hex(a);hex(op);hex(v);put('\n');}
 #ifdef D11
-#ifdef D19
+#if defined(D19) || defined(CM4_RUN)
 #ifdef D31
         if((a>>8)==0xf703 && size==4)v=usb31(a&255,v,write);else
 #endif
         if((a>>8)==0xf702 && size==4)v=ethernet(a&255,v,write);else
         if((a>>8)==0xf704 && size==4)v=monitor(a&255,v,write);else
+#endif
+#ifdef W5_BRIDGE
+        if(a==0xf70400 && !write && size==4)v=0x41504d4e;else
+        if(a>=0xf704c0 && a<=0xf704e8 && size==4)v=w5_access((a&255)>>2,v,write);else
+#endif
+#ifdef D49_TEST_MONITOR
+        /* No sensor samples or carrier on QEMU. Expose the ABI for the GUI only. */
+        if(a>=0xf704a0 && a<=0xf704ac && size==4)v=dm_access((a&255)>>2,v,write);else
+        if((a>>8)==0xf704 && size==4)v=(!write && a==0xf70400)?0x41504d4e:0;else
 #endif
         if((a>>8)==0xf701 && size==4)v=rtg(a&255,v,write);else
 #endif

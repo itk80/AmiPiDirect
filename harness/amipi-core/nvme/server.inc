@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "port.h"
+#ifdef CM5_DATA
+#include "data.h"
+#endif
 #ifdef N5
 #include "n5.h"
 #endif
@@ -7,6 +10,10 @@ static struct block0 media3;
 static int serve3(struct port3 *p){
     unsigned a=get3(p->first),n=get3(p->count);
     if(!media3.blocks||failed1)return 0;
+#ifdef CM5_DATA
+    if(!data_request(p->op,a,n))return 0;
+    a+=NV4_BASE;
+#endif
 #ifdef DIRECT_COW
     if(p->op!=READ3)return 0;
 #endif
@@ -24,12 +31,15 @@ static int serve3(struct port3 *p){
         uint8_t *b=p->data+i*512;
         if(p->op==READ3){
             if(!read0(&media3,a+i,m,b,m*512))return 0;
-#if defined(N3_CLONE) || defined(N5)
+#if defined(N3_CLONE) || defined(N5) || defined(CM5_DATA)
         }else if(p->op==WRITE3){
             if(!store2(&media3,a+i,m,b))return 0;
 #endif
         }else return 0;
     }
+#ifdef CM5_DATA
+    if(p->op==WRITE3 && !flush2())return 0;
+#endif
     return 1;
 }
 #ifdef N8

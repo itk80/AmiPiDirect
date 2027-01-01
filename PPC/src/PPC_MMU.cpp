@@ -18,54 +18,25 @@
 
 #define restrict __restrict__
 
-
 #if PI5_RAMPERF
 #include "ramperf.h"
 #endif
 #include "config.h"
-#if !PPC_ENGINE_OWN
-#include <emu68/LRUCache>
-#endif
-#if PI5_TRANSFER_TRACE
-#include <emu68/ppc/transfer_trace.h>
-#endif
 
-#if !PPC_ENGINE_OWN
-#include <emu68/ppc/fault_search.hpp>
-#endif
-#if PI5_MMU_PROFILE
-#include <emu68/ppc/mmu_profile.hpp>
-static Pi5MmuProfile pi5_mmu;
-extern "C" uint32_t pi5_mmu_query(unsigned selector) { return pi5_mmu.query(selector); }
-extern "C" void pi5_mmu_chip(uint32_t addr, int size, int write, uint32_t value) { pi5_mmu.chip(addr, size, write, value); }
-#endif
-#if PPC_ENGINE_OWN
 #include "machine.h"
 extern "C" {
 #define PPC_NO_LIBC_DECLS
 #include "ppc.h"
 }
-#else
-#include "PPC.h"
-#include "ppc_fast_indirect.h"
-#include "A64.h"
-#endif
 #include "support.h"
 #include "mmu.h"
 #include "globals.h"
-#include "devicetree.h"
-#include "tlsf.h"
 
 #if PPC_SYSTEM_MODE
 
 extern "C" { extern volatile uint32_t ppc_watch_ea; }     /* write watch, see PPCDataAbortBody */
 
-namespace Emu68::PPC {
-
-#if !PPC_ENGINE_OWN
-extern LRUCache cache;
-extern TLSF jit_ppc;
-#endif
+namespace AmiPi::PPC {
 
 enum { ROOT_REAL, ROOT_DSUP, ROOT_DUSER, ROOT_FETCH, ROOT_COUNT };
 
@@ -231,10 +202,6 @@ static int translate(struct PPCState *ctx, uint32_t ea, int kind, Access *a)
         }
     }
 
-
-#if PI5_TRANSFER_TRACE
-    if (instr) xfer.itlb++; else xfer.dtlb++;
-#endif
     const uint32_t sdr1 = ctx->SDR1;
     const uint32_t hash = (vsid & 0x7ffff) ^ ((ea >> 12) & 0xffff);
     auto pteg = [sdr1](uint32_t h) {
@@ -253,9 +220,6 @@ static int translate(struct PPCState *ctx, uint32_t ea, int kind, Access *a)
 /* Hand the exception over to the main loop */
 static void raise(struct PPCState *ctx, uint32_t ea, const Access &a)
 {
-#if PI5_MMU_PROFILE
-    pi5_mmu.event(a.vec == 0x1000 ? 0 : a.vec == 0x1100 ? 1 : a.vec == 0x1200 ? 2 : a.vec == 0x300 ? 3 : a.vec == 0x400 ? 4 : 14);
-#endif
     if (a.vec == 0x300) {
         ctx->DAR = ea;
         ctx->DSISR = a.dsisr;
@@ -383,15 +347,7 @@ static void invalidateCode()
 #if PPC_PERF
     ppc_perf[7]++;
 #endif
-#if PI5_MMU_PROFILE
-    pi5_mmu.event(12);
-#endif
-#if PPC_ENGINE_OWN
     ppc_flush_all();
-#else
-    __asm__ volatile("mov " EPOCH_ASM ", %w0"::"r"(GET_EPOCH() + 4));
-    cache.invalidateAll();
-#endif
     unmapRange(ROOT_FETCH, 0, SZ_4G);
 }
 
@@ -451,10 +407,6 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
             rd_inc(RD_TLBIE);
 #endif
 
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(5);
-            pi5_mmu.invalidate(tlb, DTLB_SETS, ITLB_SETS, tlbClass);
-#endif
 #if PPC_TLB_SPARSE_INVALIDATE == 2
             for (unsigned word = 0; word < TLB_CLASS_WORDS; ++word) {
                 uint64_t &loaded = tlb_loaded[tlbClass][word];
@@ -498,23 +450,13 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                 paths, including blocks whose ITLB entry was replaced, without lists or a global epoch change.
                 Fetch mappings are removed on replacement too, so only resident entries need unmapping here.
             */
-#if PPC_ENGINE_OWN
             ppc_drop_class(tlbClass);
-#else
-            if (++ppc_itlb_generation[tlbClass] == 0) {
-                /* On wrap, the global epoch prevents an old generation from becoming current again. */
-                invalidateCode();
-            }
-#endif
             break;
 
         case MMU_OP_TLBLD:
         case MMU_OP_TLBLI:
         {
             const int instr = op == MMU_OP_TLBLI;
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(6 + instr);
-#endif
             const uint32_t set = tlbSet(arg, instr);
             /* The 603e takes the way from SRR1[WAY] as set by the miss. With more ways than two the choice is ours */
             const uint32_t way = PPC_TLB_WAYS == 2 ? (ctx->SRR1 >> 17) & 1 : tlb_victim[set];
@@ -531,16 +473,9 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                     /* An eviction or a change of PP on the same physical page can invalidate a hot
                        block. Recheck all privilege modes and segment aliases in the class. Changes to
                        R/C alone do not affect instruction fetch. */
-#if PPC_ENGINE_OWN
                     if (instr && e->cmp &&
                         (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)))
                         ppc_drop_class(tlbClass);
-#else
-                    if (instr && e->cmp &&
-                        (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)) &&
-                        ++ppc_itlb_generation[tlbClass] == 0)
-                        invalidateCode();
-#endif
                     if (instr)
                         dropCodeEntry(ctx, e);
                     else
@@ -648,18 +583,12 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
             break;
 #endif
         case MMU_OP_SR:
-#if PI5_MMU_PROFILE
-            pi5_mmu.segment(arg & 15, ctx->SR[arg & 15]);
-#endif
             unmapRange(ROOT_DSUP, (uint64_t)(arg & 15) << 28, (uint64_t)((arg & 15) + 1) << 28);
             unmapRange(ROOT_DUSER, (uint64_t)(arg & 15) << 28, (uint64_t)((arg & 15) + 1) << 28);
             invalidateCode();
             break;
 
         case MMU_OP_BAT:
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(11);
-#endif
             unmapRange(ROOT_DSUP, 0, SZ_4G);
             unmapRange(ROOT_DUSER, 0, SZ_4G);
             invalidateCode();
@@ -957,7 +886,7 @@ void PPCMMUReset(struct PPCState *ctx, bool tlb)
     (void)ctx;
 
     if (tlb) {
-        bzero(Emu68::PPC::tlb, sizeof(Emu68::PPC::tlb));
+        bzero(AmiPi::PPC::tlb, sizeof(AmiPi::PPC::tlb));
         bzero(tlb_victim, sizeof(tlb_victim));
 #if PPC_TLB_SPARSE_INVALIDATE
         bzero(tlb_loaded, sizeof(tlb_loaded));
@@ -999,9 +928,9 @@ void PPCMMUInit(struct PPCState *ctx)
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb":::"memory");
 }
 
-} // namespace Emu68::PPC
+} // namespace AmiPi::PPC
 
-using namespace Emu68::PPC;
+using namespace AmiPi::PPC;
 
 /* SYSHandler already saved the entire SIMD context before entering C.
    Do not spill a second copy around PPCDataAbortBody. */
@@ -1055,19 +984,13 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
 #if PI5_RAMCOST
     RdTimer cost(2);
 #endif
-#if PI5_MMU_PROFILE
-    pi5_mmu.event(13);
-#endif
-#if PI5_TRANSFER_TRACE
-    struct AbortTime { uint32_t t; ~AbortTime() { xfer.aborts++; xfer.abort_ticks += tr_now()-t; } } timer{tr_now()};
-#endif
 
     struct PPCState *ctx = GET_HOST_CTX();
     const uint64_t far = *far_p;
     const uint32_t ea = far;
     const uint32_t fsc = esr & 0x3c;
     const bool write = (esr & 0x40) && !(esr & 0x100);      /* Cache maintenance reports as a write, it is not */
-    const uint64_t jit_base = (uintptr_t)globals.ppc_jit_virt_base | 0x0000001000000000ULL;
+    const uint64_t jit_base = (uintptr_t)direct_jit_base | 0x0000001000000000ULL;
     Access a;
 
     /*
@@ -1087,15 +1010,10 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
         last kilobytes of the pool was taken for the emulator and its accesses got a 1:1 page instead of the
         translation of the guest (A1200, kernel 53.89: a page of a task at 0x3d0cf000 became video memory).
     */
-    static uint64_t jit_size;
-    if (!jit_size)
-        jit_size = (uint64_t)dt_get_property_value_u32(dt_find_node("/emu68"), "ppc-jit-size", 0, FALSE) << 20;
+    constexpr uint64_t jit_size = DIRECT_JIT_BYTES;
 
     if (elr < jit_base || elr >= jit_base + jit_size)
     {
-#if PI5_MMU_PROFILE
-        ++pi5_mmu.live[5][11];
-#endif
         if (wrapped || unaligned)
             return 0;
         /*
@@ -1163,6 +1081,20 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
         if (desc && !(write && (desc & MMU_READ_ONLY))) {
             if (wrapped) {
                 /* one translation for the access, as PPCMMUPhysAccess(). Split it if code does cross a page here */
+                /* The engine's own code gets here with ldur or stur of a general register (translate.c, ea_do):
+                   size in the top two bits, bit 22 a load, bit 23 with it a signed one, the register at the bottom.
+                   Done here, since the platform would take the address for one of the bus. */
+                uint32_t op = *(const uint32_t *)elr;
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                op = __builtin_bswap32(op);
+#endif
+                const int size = 1 << (op >> 30), rt = op & 31;
+                uint64_t v = rt == 31 ? 0 : frame[rt], unused = 0;
+                if ((op & 0x3f200c00) == 0x38000000 && write == !(op & 0x00400000) && PPCMMUPhysAccess(a.pa, size, write, &v, &unused)) {
+                    if (!write && rt != 31) frame[rt] = (op & 0x00800000) && size == 2 ? (uint32_t)(int16_t)v : v;
+                    __asm__ volatile("msr ELR_EL1, %0"::"r"(elr + 4));
+                    return 1;
+                }
                 ppc_memory_access = 1;
                 *far_p = a.pa;
                 return 0;
@@ -1183,26 +1115,15 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
                 }
                 a.writable = false;
             }
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(15);
-#endif
             install(active, far, a);
             return 1;
         }
 
         /* Not plain memory of the host: bus access or a write to ROM */
-#if PI5_MMU_PROFILE
-        {
-            const uint64_t e = frame[12];
-            const PPCTranslationUnit *u = (PPCTranslationUnit *)((e & ~0x0000001000000000ULL) - sizeof(PPCTranslationUnit));
-            pi5_mmu.bus(a.pa, elr >= e && u->ptu_ARMEntryPoint == (void *)e ? u->ptu_PPCLow : 0, write);
-        }
-#endif
         *far_p = a.pa;
         return 0;
     }
 
-#if PPC_ENGINE_OWN
     /* The PPC exception: the engine says which instruction this is, and its exit writes the registers back */
     {
         uint32_t pc;
@@ -1214,29 +1135,6 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
             return 1;
         }
     }
-#else
-    /* The PPC exception: leave the block through the exit stub of the instruction */
-    const uint64_t entry = frame[12];
-    const PPCTranslationUnit *unit = (PPCTranslationUnit *)((entry & ~0x0000001000000000ULL) - sizeof(PPCTranslationUnit));     /* The code follows the structure */
-    const uint32_t offset = (elr - entry) / 4;
-
-    if (elr >= entry && unit->ptu_ARMEntryPoint == (void *)entry)
-    {
-        const uint32_t *table = &unit->ptu_ARMCode[unit->ptu_FaultTable];
-
-#if PI5_MMU_PROFILE
-        pi5_mmu.fault(unit->ptu_FaultCount);
-#endif
-        table = findFaultRow<PPC_JIT_FAULT_SEARCH>(table, unit->ptu_FaultCount, offset);
-        if (table) {
-            raise(ctx, ea, a);
-            frame[18] = table[3];
-            __asm__ volatile("msr ELR_EL1, %0"::"r"(entry + 4 * table[2]));
-            return 1;
-        }
-    }
-
-#endif
 
     kprintf("[PPC] Memory exception %04x at %08x, but no exit stub for ARM code at %p\n", a.vec, ea, (void *)elr);
     return 0;

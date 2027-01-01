@@ -23,6 +23,18 @@ with patch("client.socket.socket") as factory:
     sock.recv.side_effect=[b"J\x04\x00"+b"a"*1024,b"J\x00\x01b"]
     assert query("127.0.0.1","serial")=="a"*1024+"b"
     sock.send.assert_called_with(b"J"+struct.pack(">I",1024))
+    # BCM2711 has a 2 KiB boot journal, twice the BCM2712 size.
+    sock.recv.side_effect=[b"L"+struct.pack(">HII",520,2048,i)+b"x"*512
+                           for i in range(0,2048,512)]
+    assert query("127.0.0.1","log")=="x"*2048
+    for limit in (2049,0):
+        sock.recv.side_effect=[b"L"+struct.pack(">HII",9,limit,0)+b"x"]
+        try:
+            query("127.0.0.1","log")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid log length accepted")
     for raw in (b"",struct.pack(">III",1,1,2),struct.pack(">II",1,8)):
         sock.recv.side_effect=[b"T"+struct.pack(">H",len(raw))+raw]
         try:

@@ -89,3 +89,14 @@ def prepare(disc, destination):
     # Language/input choices have no running ENV: offline; retain disc defaults.
     # InstallExtras and the transient CDPostInstall wizard are intentionally absent.
     return destination
+
+
+def install_diskimage(disc, system):
+    """Match the FE InstallDiskImage copy on a new, private SYS: tree."""
+    package = locate(disc, 'Installation-Files/Extras/DiskImage')
+    dirs = ('C', 'Devs', 'Documentation', 'Locale', 'Prefs', 'Storage', 'System')
+    for name in ('C/MountDiskImage', 'Devs/diskimage.device', 'Devs/DosDrivers/ICD0'):
+        if not locate(package, name).is_file():
+            raise ValueError('Missing DiskImage component ' + name)
+    for name in dirs:
+        merge(locate(package, name), locate(system, name, required=False))

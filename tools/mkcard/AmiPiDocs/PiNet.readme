@@ -1,0 +1,36 @@
+AmiPi Direct - PiNet
+====================
+
+Connect over Ethernet or Wi-Fi
+Open PiNet in AmiPi Apps. Look for the link marked in use. If you have a
+static IP address, record its settings before making any changes.
+
+1. Set up Ethernet
+Connect the Raspberry Pi to your router with an Ethernet cable. Check the
+Cable status. If your router assigns addresses, select Automatic (DHCP)
+for the cable connection. Click Save and use the TCP/IP values. Restart
+after switching from a static address to DHCP.
+
+If the cable is connected after startup, PiNet WATCH checks for a missing
+address. It tries DHCP up to three times while the link stays available.
+Use ShowNetStatus in Shell to check the address and default gateway.
+If the address is still 0.0.0.0, try SYS:Utilities/PiNet DHCP once.
+This leaves an assigned address and static configurations unchanged.
+
+2. Set up Wi-Fi
+Click Scan and wait for the network list. Select your network, enter its
+password and click Connect. Select Automatic (DHCP) for Wi-Fi if
+appropriate and save the settings. Ethernet and Wi-Fi have separate
+settings. Use Forget to remove a saved connection before entering a new
+password.
+
+3. Check which link is carrying traffic
+Cable: connected, in use means Ethernet is active. To test Wi-Fi alone,
+finish any network transfers and unplug the cable at the router. Check
+that Wi-Fi takes over and that the router assigns an IP address. Reconnect
+the cable if you lose network access.
+
+If Scan is missing
+Check that your board has a Wi-Fi radio. Note the WIFI message on the
+Direct startup screen and the firmware version. Never include your
+password in a support request.

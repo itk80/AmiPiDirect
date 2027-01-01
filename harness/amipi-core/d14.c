@@ -3,6 +3,35 @@
  * The same raw file runs on virt with a RAM surface in place of VideoCore. */
 #include "platform.h"
 #include "pi5_mailbox.h"
+#if defined(CM5_DATA) || (defined(CM4_DM) && defined(CM4_RW) && !defined(CM4_MODEL))
+#define FW_REQUEST (*(volatile uint32_t*)0x68e00010ul)
+/* CPU0 serialises mailbox calls. SET_REBOOT_FLAGS requests tryboot.txt
+ * for one warm boot. A cold boot keeps config.txt. Never reset here. */
+static volatile uint32_t fw_message[8] __attribute__((section(".dma"),aligned(64)));
+static uint64_t fw_freq(void){uint64_t v;asm volatile("mrs %0,cntfrq_el0":"=r"(v));return v;}
+static void fw_poll(void){
+    if(FW_REQUEST!=1)return;
+    volatile uint32_t *mb=(void*)MAILBOX_PA;
+    const unsigned req[]={32,0,0x38064,4,4,1,0,0};
+    unsigned token=(unsigned)(uintptr_t)fw_message|0xc0000008u;
+    uint64_t end=counter()+fw_freq()/3;
+    for(unsigned i=0;i<8;i++)fw_message[i]=req[i];
+    asm volatile("dsb sy":::"memory");
+    while(mb[14]>>31)if(counter()>end)goto fail;
+    mb[8]=token;
+    while((mb[6]&0x40000000)||mb[0]!=token)if(counter()>end)goto fail;
+    asm volatile("dsb sy":::"memory");
+    if(fw_message[1]==0x80000000 && (fw_message[4]>>31)){FW_REQUEST=2;return;}
+fail:
+    FW_REQUEST=3;
+}
+static void publish_fw_id(void){
+    FW_REQUEST=0;
+    static const char id[16]="APDFW-ID-UNSET!!";
+    const volatile char *s=id;
+    for(unsigned i=0;i<16;i++)((volatile char*)0x68e00000ul)[i]=s[i];
+}
+#endif
 #ifdef D20
 #include "memory.h"
 #endif
@@ -12,10 +41,46 @@
 uint64_t l1[512] __attribute__((aligned(4096)));
 static struct Pi5Screen screen;
 static uintptr_t uart;
+#ifdef BOOT_VERSION
+#if defined(CM5_HVS) && defined(DIRECT_W4) && defined(D30)
+#define UI_AUDIO_SERVICE
+extern void service30(void);
+#endif
+#include "bootui/stream.h"
+static struct BootDisplay splash;
+static struct BootStream stream;
+static unsigned boot_ready;
+/* CPU0 continues reporting peripheral startup while CPU2 owns HDMI. */
+static char pending_log[16][80];
+static unsigned published_log,read_log;
+static void boot_handoff(void){
+    if(splash.base)ui_progress(&splash,4,0);
+    screen.base=0;
+    __atomic_store_n(&boot_ready,1,__ATOMIC_RELEASE);
+}
+void boot_poll(void){
+    if(!__atomic_load_n(&boot_ready,__ATOMIC_ACQUIRE))return;
+#ifdef UI_AUDIO_SERVICE
+    /* Only CPU2 owns the PCM engine, after the display handoff. */
+    splash.service=service30;
+#endif
+    if(read_log<__atomic_load_n(&published_log,__ATOMIC_ACQUIRE)){
+        ui_report(&splash,pending_log[read_log++]);
+        return;
+    }
+    unsigned n=__builtin_bswap32(__atomic_load_n((volatile unsigned*)0x68210000,__ATOMIC_ACQUIRE));
+    ui_serial(&splash,&stream,(const volatile uint8_t*)0x68210004,n);
+}
+#else
 static unsigned line;
+#endif
 #ifdef D142
 #include <stdbool.h>
+#ifdef CORE_2711
+static uint8_t mac[6],journal[2048]; /* with the board facts, read over UDP */
+#else
 static uint8_t mac[6],journal[1024];
+#endif
 static unsigned logged;
 #endif
 #ifdef D52
@@ -30,6 +95,12 @@ static unsigned boot_ms(void){
 #endif
 
 #include "d14_fdt.h"
+#ifdef DIRECT_WIFI
+static const uint8_t *wifi_dtb;
+#ifndef CM4_MODEL
+static void wifi_early(void);
+#endif
+#endif
 static void serial(const char *s){
     for(;*s;s++){
         unsigned limit=100000;
@@ -37,6 +108,7 @@ static void serial(const char *s){
         IO(uart)=*s;
     }
 }
+#ifndef BOOT_VERSION
 /* 3 by 5 glyphs, left to right, top to bottom. */
 static unsigned glyph(char c){
     switch(c){
@@ -58,6 +130,7 @@ static unsigned glyph(char c){
     default:return 0;
     }
 }
+#endif
 static void report(const char *s){
 #ifdef D142
 #ifdef D52
@@ -67,6 +140,19 @@ static void report(const char *s){
     if(logged<sizeof journal)journal[logged++]='\n';
 #endif
     serial(s);serial("\r\n");
+#ifdef BOOT_VERSION
+    if(!screen.base){
+        unsigned i=__atomic_load_n(&published_log,__ATOMIC_RELAXED);
+        if(boot_ready && i<16){
+            unsigned j=0;
+            while(s[j] && j<79){pending_log[i][j]=s[j];j++;}
+            pending_log[i][j]=0;
+            __atomic_store_n(&published_log,i+1,__ATOMIC_RELEASE);
+        }
+        return;
+    }
+    ui_report(&splash,s);
+#else
     if(!screen.base)return;
 #ifdef D14_BUS
     unsigned scale=screen.height/175;
@@ -92,6 +178,7 @@ static void report(const char *s){
         }
     }
     line++;
+#endif
     asm volatile("dsb sy":::"memory");
 }
 #ifdef CORE_2711
@@ -158,8 +245,24 @@ static void board_facts(const uint8_t *p){
     }
 }
 #endif
+#if defined(CORE_2711) && defined(D142)
+/* A controller the tree does not name may not be there: reading it would end in a silent stop. */
+static bool in_tree(const uint8_t *p,const char *s){
+    unsigned n=0,len=be(p+4);
+    while(s[n])n++;
+    for(unsigned i=0;i+n<=len;i++){
+        unsigned k=0;
+        while(k<n && p[i+k]==(uint8_t)s[k])k++;
+        if(k==n)return true;
+    }
+    return false;
+}
+#endif
 #ifdef C2_SMP
 #include "c2/smp.inc"
+#endif
+#ifdef CM4_SD_PROBE
+#include "c2/boot.inc"
 #endif
 static int identity(uintptr_t base){
     /* 39-bit VA, 40-bit PA, 4 KiB granule. Normal non-cacheable RAM,
@@ -177,11 +280,14 @@ static int identity(uintptr_t base){
 #ifdef C2_SMP
         l1[1]=0x40000701;
 #endif
+#if defined(CM4_NVME) || defined(CM4_NVBOOT) || defined(PI4_VL805)
+        l1[24]=0x600000000ull|device;
+#endif
         l1[3]=0xc0000000ull|device;}
 #else
     else {l1[0]=0x701;l1[64]=0x1000000000ull|device;l1[65]=0x1040000000ull|device;}
 #endif
-#ifdef D15
+#if defined(D15) || defined(CM4_RUN)
     if(!base){
         /* CPU code, SHA state and stack WB. Keep GEM, VC and scanout uncached. */
         static uint64_t low[512] __attribute__((aligned(4096)));
@@ -200,7 +306,7 @@ static int identity(uintptr_t base){
     SET(ttbr0_el1,(uintptr_t)l1);
     SET(tcr_el1,0x200803519ull);
     asm volatile("dsb sy; isb; tlbi vmalle1; dsb sy; isb":::"memory");
-#ifdef D15
+#if defined(D15) || defined(CM4_RUN)
     SET(sctlr_el1,GET(sctlr_el1)|0x1005);
 #else
     SET(sctlr_el1,GET(sctlr_el1)|1);
@@ -219,6 +325,9 @@ static void w32(uint8_t *,unsigned);
 #include "d15/load.inc"
 #endif
 #include "net/console.inc"
+#if defined(DIRECT_WIFI) && !defined(CM4_MODEL)
+#include "net/radio.inc"
+#endif
 #endif
 #ifdef CORE_2711
 void diagnostic(uintptr_t dtb,uintptr_t base,unsigned entry,unsigned actlr){
@@ -226,8 +335,11 @@ void diagnostic(uintptr_t dtb,uintptr_t base,unsigned entry,unsigned actlr){
 void diagnostic(uintptr_t dtb,uintptr_t base){
 #endif
     if(GET(CurrentEL)!=4 || dtb<base+0x100000 || dtb>base+0x3fe00000 || (dtb&7))return;
-#ifdef D15
-    if(!base && dtb<0x400000)return;
+#if defined(D15) || (defined(D142) && defined(CORE_2711))
+    if(!base && dtb<0x400000)return; /* the pool of the network starts at 2 MiB */
+#endif
+#ifdef DIRECT_WIFI
+    if(!base)wifi_dtb=(const uint8_t*)dtb;
 #endif
     if(!compatible((const uint8_t*)dtb,0x200000,base?"linux,dummy-virt":SOC_NAME))return;
     uart=base?0x09000000:UART_PA;
@@ -254,17 +366,24 @@ void diagnostic(uintptr_t dtb,uintptr_t base){
 #ifdef D142
     if(screen.base)
 #endif
+#ifdef BOOT_VERSION
+    ui_start(&splash,screen.base,screen.width,screen.height,screen.pitch,screen.bytes);
+#else
     for(unsigned y=0;y<screen.height;y++)
         for(unsigned i=0;i<screen.pitch;i+=4)
             IO(screen.base+y*screen.pitch+i)=0;
+#endif
     report(EL1_BANNER);
 #ifdef CORE_2711
     value("EL",entry>>2);
     value("MIDR",GET(midr_el1));
     value("CPU",GET(mpidr_el1));
     value("ACT",actlr); /* as read back in EL2; EL1 may not read it */
-    value("FB",msg[5]);
-    value("FB E",msg[5]+msg[6]);
+    value("FB",msg[19]);
+    value("FB E",msg[19]+msg[20]);
+    value("FB STATUS",msg[1]);
+    value("WIDTH",msg[5]); value("HEIGHT",msg[6]);
+    value("DEPTH",msg[15]); value("PITCH",msg[24]);
     board_facts((const uint8_t*)dtb);
 #endif
 #ifdef D142
@@ -283,15 +402,45 @@ void diagnostic(uintptr_t dtb,uintptr_t base){
     if(!limit){report("TIMER FAIL");return;}
     report("TIMER OK");
 #ifdef D142
+#ifndef CORE_2711
     if(!base && compatible((const uint8_t*)dtb,0x200000,"raspberrypi,5-compute-module")){
         phy_addr=0;
         report("CM5 PHY 0");
     }
+#endif
+#ifdef CM4_RUN
+#ifdef CM4_MODEL
+    run4((const uint8_t*)0x300000);
+    for(;;)service4();
+#else
+    if(!base)run4((const uint8_t*)dtb);
+#endif
+#elif defined(CM4_SD_PROBE)
+    if(!base)probe2711((const uint8_t *)dtb);
+#endif
     report(D14_VERSION " NET");
 #ifdef D15
+#if defined(DIRECT_CARD) && !defined(CORE_2711) && !defined(N5)
+    /* Identify the board before MDIO can change the PHY address. */
+    if(!base){
+        const uint8_t *tree=(const uint8_t*)dtb;
+        pi5b=compatible(tree,0x200000,"raspberrypi,5-model-b");
+        if(pi5b)report("P1 PI5B SD PHY 1");
+        if(pi5b || compatible(tree,0x200000,"raspberrypi,5-compute-module"))
+            prepare_direct(dtb);
+        else report("BOARD FAIL");
+    }
+#else
     if(!base && !phy_addr)prepare_direct(dtb);
 #endif
+#endif
+#ifdef CORE_2711
+    if(!base && !in_tree((const uint8_t*)dtb,"brcm,bcm2711-genet-v5")){report("NO GENET");return;}
+#endif
     serve_net(base!=0);
+#ifdef CM4_RUN
+    while(live4){service4();io4_poll();}
+#endif
 #ifdef D16
     while(started)pad_poll(counter());
 #endif
@@ -307,14 +456,14 @@ void diagnostic(uintptr_t dtb,uintptr_t base){
     report("D14 PASS");
 #endif
 }
-#ifdef D14_BUS
+#if defined(D14_BUS) || defined(CM4_RUN)
 void *memset(void *dst,int c,__SIZE_TYPE__ n){
     volatile unsigned char *p=dst;
     while(n--)*p++=c;
     return dst;
 }
 #endif
-#ifdef DIRECT_HID
+#if defined(DIRECT_HID) || defined(CM4_RUN)
 void *memcpy(void *dst,const void *src,__SIZE_TYPE__ n){
     volatile unsigned char *p=dst;
     const unsigned char *s=src;

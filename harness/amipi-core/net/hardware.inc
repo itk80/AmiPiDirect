@@ -18,11 +18,11 @@ static void bcm2712_udelay(unsigned us){
 /* Get the firmware station address if the bootloader cleared GEM SA1.
  * Keep the property buffer separate from a timed-out display transaction. */
 static bool firmware_mac(void){
-#ifdef D15
+#if defined(D15) || defined(CM4_RUN)
     __attribute__((section(".dma")))
 #endif
     static volatile uint32_t m[8] __attribute__((aligned(64)));
-    volatile uint32_t *mb=(void*)0x107c013880ull;
+    volatile uint32_t *mb=(void*)MAILBOX_PA;
     uint32_t token=(uint32_t)(uintptr_t)m|0xc0000008u;
     m[0]=32;m[1]=0;m[2]=0x10003;m[3]=8;
     m[4]=m[5]=m[6]=m[7]=0;
@@ -41,6 +41,9 @@ static bool firmware_mac(void){
 }
 #endif
 #define kprintf(...) ((void)0)
+#ifdef CORE_2711
+#include "genet.inc"
+#else
 #include "pcie.inc"
 #include "gem.inc"
 static bool gem_send(const uint8_t *frame,unsigned n){
@@ -80,3 +83,4 @@ static unsigned gem_receive(uint8_t *frame){
 #undef put
 #undef load
 #undef store
+#endif

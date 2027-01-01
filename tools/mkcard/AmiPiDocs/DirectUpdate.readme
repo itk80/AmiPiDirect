@@ -1,0 +1,96 @@
+AmiPi Direct - DirectUpdate
+===========================
+
+Update a single application
+Back up important data first. Package verification requires a trusted
+publisher key in SYS:DirectUpdate/Trusted.pub and AmiSSL 5.25 or later.
+Online downloads also require a correct system clock, valid certificates
+and a public release. Never take a verification key from the package being
+checked.
+
+1. Choose a component
+Open DirectUpdate in AmiPi Apps. Cycle Component to PiMon or All
+components. Check online compares the signed release. Install stages it
+after confirmation. Verify files checks all installed files against the
+local catalog. Roll back and Archive apply to the entire last transaction.
+For offline use, copy the displayed file to RAM:, enter its SHA-256 and
+choose Import RAM. The equivalent Shell commands are case-sensitive.
+    DirectUpdate STATUS
+    DirectUpdate LIST
+    DirectUpdate ONLINE PiMon
+Idle means no transaction is pending. LIST shows the available names.
+ONLINE checks the package without installing it.
+
+2. Stage one update
+Choose one of the following commands. The first downloads PiMon with its
+guide. The second downloads all guides without the applications.
+    DirectUpdate FETCH PiMon
+    DirectUpdate FETCH AmiPiDocs
+FETCH without a name downloads the full set. Graphics includes GLLib and
+minigl.library. AmiPiPlay includes the launcher and puae. The updater
+replaces installed files on SYS: only. Copies on DATA: remain unchanged.
+
+3. Test the new version
+When STATUS shows Ready, save your work and restart. During Trial, wait
+for the desktop to open. Run STATUS again. Accepted means the desktop
+opened. Launch the updated application and check its behaviour before
+retiring the backup.
+
+4. Roll back or finish
+If the program fails, enter the following command, save your work and
+restart.
+    DirectUpdate ROLLBACK
+If a trial boot was never confirmed, the next boot restores the previous
+files automatically. Recovered means restoration has finished. Once you
+have tested the working version, close the transaction.
+    DirectUpdate ARCHIVE
+ARCHIVE sets the backup aside and ends automatic rollback for this
+transaction. You can now stage another package.
+
+Offline update
+Copy DirectUpdate-v4-PiMon.bin to RAM:. Obtain its SHA-256 independently
+from the publisher. Replace HASH with the 64 lowercase hexadecimal digits.
+    DirectUpdate IMPORT PiMon HASH
+After Ready, continue at step 3. If verification fails, leave the
+installed files and key untouched. The firmware procedure below is separate.
+
+Boot firmware on SD or eMMC (DirectUpdate 1.6)
+Use only a standard Maker boot volume. Leave the FAT volume unmounted.
+Keep power connected during each command. Stop on any error. Keep your
+tested rescue card or TFTP image available. Older firmware needs a first
+start with FAT support from a rescue image or TFTP.
+
+Open DirectUpdate and use the lower Boot firmware section. The upper
+Install and Roll back buttons apply to software packages only.
+The firmware buttons do not fetch files or restart the computer.
+
+1. Click Boot info, then Back up. Copy
+   RAM:Boot.kernel, Boot.config, Boot.root and Boot.fat off the machine.
+   These are recovery files, not a backup of your complete disk.
+2. Use RAM:d2711.img for Pi 4 or CM4, RAM:direct.gz for Pi 5 or CM5.
+   For a new release also copy the matching signed DirectFW.bin to RAM:.
+   The built-in transition accepts only the pinned source and destination.
+   A signed release needs the installed publisher key and AmiSSL.
+3. Click 1. Stage and then 2. Check trial. The original
+   kernel is still the default. Do not mount FAT during the procedure.
+4. Save your work. On a supported EEPROM, click 3. Try once and
+   perform a warm board reset with network boot disabled. Check the
+   running ID with Boot info. A power cycle can skip the trial.
+5. If the trial fails, reset the board. The next normal start uses the
+   old kernel. A total freeze requires a manual reset. Do not commit.
+6. If Workbench, storage and input work, copy the same DirectFW.bin
+   back to RAM: for a signed update. Click 4. Commit, then
+   Verify active. Keep the previous kernel on FAT. To copy it
+   to RAM:Boot.previous, click Get previous.
+   After commit there is no automatic rollback. This command sequence
+   does not replace DirectUpdate itself or modify AmigaOS partitions.
+
+Shell equivalents
+Boot info       DirectUpdate FWINFO
+Back up         DirectUpdate FWBACKUP
+Verify active   DirectUpdate FWVERIFY
+Get previous    DirectUpdate FWPREVIOUS
+Stage           DirectUpdate FWSTAGE
+Check trial     DirectUpdate FWCHECK
+Try once        DirectUpdate FWTRY
+Commit          DirectUpdate FWCOMMIT

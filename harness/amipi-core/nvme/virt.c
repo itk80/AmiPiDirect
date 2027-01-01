@@ -11,7 +11,28 @@ static void report(const char *s){while(*s)IO(0x9000000)=*s++;IO(0x9000000)=10;}
 #define N2_WRITE 1
 #define N2_VIRT 1
 #include "read.inc"
-#ifdef N3
+#ifdef CM5_DATA
+static int trial3(void){
+    static struct port3 p;
+    p.op=WRITE3;
+    put3(p.count,1);
+    unsigned bad[]={0,4096,NV4_DATA-1,NV4_SPAN,~0u};
+    for(unsigned i=0;i<5;i++){
+        put3(p.first,bad[i]);
+        if(serve3(&p))return 0;
+    }
+    put3(p.first,NV4_SPAN-1);put3(p.count,2);
+    if(serve3(&p))return 0;
+    put3(p.first,NV4_SPAN-128);put3(p.count,128);
+    for(unsigned i=0;i<65536;i++)p.data[i]=i*31+1;
+    if(!serve3(&p))return 0;
+    p.op=READ3;
+    for(unsigned i=0;i<65536;i++)p.data[i]=0;
+    if(!serve3(&p))return 0;
+    for(unsigned i=0;i<65536;i++)if(p.data[i]!=(uint8_t)(i*31+1))return 0;
+    return 1;
+}
+#elif defined(N3)
 #include "virt3.inc"
 #endif
 asm(".section .text.boot,\"ax\"\n.global _start\n_start: mov x0,#0x44000000\nmov sp,x0\nb test1\n.text");

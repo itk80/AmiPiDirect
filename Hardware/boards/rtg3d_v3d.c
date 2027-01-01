@@ -11,7 +11,7 @@
 #include "../bcm2712/v71_bin.h"
 #endif
 #include "../raspi/v3d_direct.h"
-// Avoid support.h/RegLock.h NEON declarations in this general-register-only translation unit.
+// Keep this general-register-only translation unit independent of the PPC support layer.
 extern void kprintf(const char* format, ...);
 
 struct GpuLevel { unsigned width, height, block, blocks; struct V3dMip layout; };
@@ -166,8 +166,8 @@ static unsigned dispatch(void)
 {
     __atomic_store_n(&v3d_guest_io.request, 1, __ATOMIC_RELEASE);
 #ifndef V3D_HOST_TEST
-#if PI5_V3D
-    v3dGuestService(); // The PPC core owns the Pi 5 command queues synchronously.
+#if PI5_V3D || defined(CM4_V42)
+    v3dGuestService(); // Direct uses synchronous submission on the PPC core.
 #else
     __asm__ volatile("sev" ::: "memory");
 #endif
@@ -241,7 +241,7 @@ static unsigned initialize(void)
     return 0;
 }
 
-#if PPC_V3D_PREPARE
+#if PPC_V3D_PREPARE || defined(CM4_V42)
 // Called by the PPC core before guest execution. No commands, guest
 // addresses or framebuffer mappings are needed to prepare the private arena.
 unsigned rtg3dV3dPrepare(void)

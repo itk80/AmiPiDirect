@@ -13,7 +13,7 @@
  * cable and one for the radio, in ENVARC:AmiPi603/Net, and puts the set of the link in use into the network
  * stack. "PiNet WATCH" has no window: it stays in the background (S:Network-Startup) and puts fixed values in
  * at the start and when the frames move from the cable to the radio or back. "PiNet APPLY" does that once and
- * says what it did. DHCP is left to the start of the system: a change to DHCP shows after a restart.
+ * says what it did. WATCH retries DHCP if a connected interface has no IPv4 address.
  * A link on DHCP shows in its (locked) fields what the network got: address, netmask, gateway, name server.
  * The clock: a board without a clock chip starts with an old time, and then the certificates of today's servers
  * are "not valid yet". WATCH asks a time server as soon as a link carries, until it answers, then every six
@@ -21,7 +21,7 @@
  * first, pool.ntp.org when that one gives nothing (a new system has none set); the local time follows the
  * Timezone preferences.
  *
- * This is the AmiPi Direct version. Its firmware has the cable only and does not answer WIFI_GET_STATUS, so the link
+ * On builds without Wi-Fi support WIFI_GET_STATUS is unavailable, so the link
  * comes from the monitor port (0x00f70400, register 9). A firmware with Wi-Fi answers the status, and then that is used.
  * The settings keep their place in ENVARC:AmiPi603: amigappc-net.device reads that name, and an AmiPi603 system moves over with them.
  *
@@ -300,6 +300,23 @@ static uint32_t default_gateway(const uint8_t *table, unsigned header, unsigned 
     return 0;
 }
 
+/* WATCH polls every two seconds. Defer to Network-Startup on the first
+ * sample. A confirmed link loss resets the grace period and retry budget. */
+struct lease_watch { unsigned wait, attempts; };
+enum lease_status { LEASE_UNKNOWN, LEASE_EMPTY, LEASE_VALID };
+static int request_lease(struct lease_watch *w, int changed, int startup, int automatic,
+                         enum lease_status status)
+{
+    if (changed || !automatic || status == LEASE_VALID) {
+        w->attempts = 0;
+        w->wait = startup ? 5 : 1;
+    }
+    if (!automatic || status != LEASE_EMPTY || w->attempts == 3) return 0;
+    if (w->wait) { w->wait--; return 0; }
+    w->wait = ++w->attempts * 5;
+    return 1;
+}
+
 #ifndef PINET_HOST_TEST
 
 #include <dos/dos.h>
@@ -343,7 +360,7 @@ void *memcpy(void *to, const void *from, size_t n)
     return to;
 }
 
-static const char version[] __attribute__((used)) = "$VER: PiNet 2.0 (29.12.2026)";
+static const char version[] __attribute__((used)) = "$VER: PiNet 2.2 (01.01.2027)";
 #define PREFS "ENVARC:AmiPi603/WiFi"
 #define PREFS_NOW "ENV:AmiPi603/WiFi"
 #define IP_PREFS "ENVARC:AmiPi603/Net"
@@ -396,7 +413,7 @@ static int get_status(struct app *a)
     static volatile uint32_t *const monitor = (volatile uint32_t *)0x00f70400;
     const int error = net_command(a, WIFI_GET_STATUS, a->status, sizeof(a->status));
 
-    if (error == IOERR_NOCMD) return cable_status(monitor[0], monitor[9], &a->view);
+    if (!a->net || error == IOERR_NOCMD) return cable_status(monitor[0], monitor[9], &a->view);
     return !error && parse_status(a->status, &a->view);
 }
 
@@ -519,12 +536,12 @@ static int apply(struct app *a, int link)
         }
         ip_text(quad, have);
         if (!set->fixed) {
-            /* DHCP is what the start of the system does (DEVS:NetInterfaces/AmigaPPCNet), and only that.
+            /* WATCH handles late DHCP when there is no address. Never release a valid lease.
                Measured 2026-12-22: ConfigureNetInterface CONFIGURE=DHCP on a running interface gives "address is
                already configured"; after RELEASE the address comes back without gateway and name servers; a
                forced RemoveNetInterface took the network down for good. So nothing is touched here, and a
                link that goes from fixed values to DHCP gets them with the next restart */
-            tell(a, "DHCP: left as the start of the system set it", "");
+            tell(a, "DHCP: keeping the system configuration", "");
             rc = 0;
         } else {
             at = put(text, end, "ConfigureNetInterface " INTERFACE " QUIET ADDRESS="); at = put(at, end, set->address);
@@ -580,16 +597,52 @@ static void time_zone(struct app *a, char *to, int size)
     if (a->d->GetVar(a->d, "TZONE", to, size, GVF_GLOBAL_ONLY) < 0) to[0] = 0;
 }
 
+static enum lease_status lease_status_now(struct app *a)
+{
+    struct Library *base = a->e->OpenLibrary(a->e, "bsdsocket.library", 4);
+    struct SocketIFace *so = base ? (struct SocketIFace *)a->e->GetInterface(a->e, base, "main", 1, 0) : 0;
+    struct sockaddr_in addr = {0};
+    struct TagItem tags[] = { { IFQ_Address, (uint32)&addr }, { TAG_END, 0 } };
+    enum lease_status status = LEASE_UNKNOWN;
+    if (so) {
+        if (!so->QueryInterfaceTagList(so, (STRPTR)INTERFACE, tags))
+            status = addr.sin_addr.s_addr ? LEASE_VALID : LEASE_EMPTY;
+        a->e->DropInterface(a->e, (struct Interface *)so);
+    }
+    if (base) a->e->CloseLibrary(a->e, base);
+    return status;
+}
+
+/* This operation is also available on its own for diagnosis. Do not
+ * release, remove or reconfigure an interface that already has an IP. */
+static int missing_dhcp(struct app *a, int link)
+{
+    load_ip(a);
+    if (link < 0 || a->ip.link[link].fixed) {
+        tell(a, "No active DHCP link. No changes.", ""); return 5;
+    }
+    const enum lease_status status = lease_status_now(a);
+    if (status == LEASE_VALID) {
+        tell(a, "IPv4 already assigned. No changes.", ""); return 0;
+    }
+    if (status != LEASE_EMPTY || !get_status(a) || carrier_of(a->view.flags) != link) {
+        tell(a, "Interface unavailable or link changed. No changes.", ""); return 5;
+    }
+    int rc = command(a, "C:ConfigureNetInterface " INTERFACE " CONFIGURE=DHCP QUIET");
+    return rc ? rc : lease_status_now(a) == LEASE_VALID ? 0 : 5;
+}
+
 /* Without a window. once: put the values of the link in use in, and leave. Otherwise stay, and put them in each
-   time the frames move to the other link. Only fixed values: DHCP is done when the network starts */
+   time the frames move to the other link. WATCH also handles late link-up. */
 static void watch(struct app *a, int once)
 {
     struct MsgPort *port = 0;
+    struct lease_watch lease = {0};
     int last = -2, clock_wait = 0;      /* rounds of two seconds until the time server is asked again */
     char zone[64], zone_was[64];
 
     a->talk = once;
-    if (!a->net) { tell(a, "amigappc-net.device does not open", ""); return; }
+    if (!a->net && !get_status(a)) { tell(a, "No Direct monitor or network device", ""); return; }
     if (!once) {
         struct TagItem tags[] = { { ASOPORT_Name, (uint32)WATCH_PORT }, { ASOPORT_Public, TRUE }, { TAG_END, 0 } };
         a->e->Forbid(a->e);
@@ -610,9 +663,17 @@ static void watch(struct app *a, int once)
                 load_ip(a);
                 tell(a, now ? "in use: Wi-Fi, " : "in use: cable, ", a->ip.link[now].fixed ? "fixed values" : "DHCP");
                 apply(a, now);
-                last = now;
             }
-            if (now >= 0 && --clock_wait <= 0) clock_wait = clock_sync(a) ? 6 * 60 * 30 : 5;
+            if (now >= 0) {
+                const int automatic = !a->ip.link[now].fixed;
+                enum lease_status status = automatic ? lease_status_now(a) : LEASE_VALID;
+                if (!once && request_lease(&lease, now != last, last == -2, automatic, status))
+                    missing_dhcp(a, now);
+                /* DNS and timeouts must not hold up the initial DHCP retry. */
+                if (status == LEASE_VALID && --clock_wait <= 0)
+                    clock_wait = clock_sync(a) ? 6 * 60 * 30 : 5;
+            }
+            last = now;
         }
         if (once || (a->e->SetSignal(a->e, 0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)) break;
         a->d->Delay(a->d, 100);
@@ -955,7 +1016,7 @@ static void run(struct app *a, struct MsgPort *timer_port, struct TimeRequest *t
         a->win = (struct Window *)in->IDoMethodA(in, a->window, (Msg)&open);
         in->GetAttr(in, WINDOW_SigMask, a->window, &mask);
         if (!a->win) running = 0;
-        if (!a->net) { say(a, "amigappc-net.device does not open: is this an AmiPi Direct system?"); }
+        if (!a->net && !get_status(a)) { say(a, "No Direct monitor or network device."); }
         else {
             load_saved(a);
             tick(a);
@@ -1004,9 +1065,12 @@ int _start(char *args, int length, struct ExecBase *sys)
     struct Message *workbench = 0;
     static struct app app;
     int rc = 20;
-    int mode = 0;                       /* 1 WATCH, 2 APPLY */
+    int mode = 0;                       /* 1 WATCH, 2 APPLY, 3 DHCP */
     (void)version;
 
+    if (length >= 4 && (args[0] & ~32) == 'D' && (args[1] & ~32) == 'H' &&
+        (args[2] & ~32) == 'C' && (args[3] & ~32) == 'P' &&
+        (length == 4 || args[4] <= ' ')) mode = 3;
     for (int i = 0; i + 5 <= length; i++) {
         char w[6] = { args[i] & ~32, args[i + 1] & ~32, args[i + 2] & ~32, args[i + 3] & ~32, args[i + 4] & ~32, 0 };
         if (same(w, "WATCH")) mode = 1;
@@ -1026,10 +1090,13 @@ int _start(char *args, int length, struct ExecBase *sys)
 
     if (app.d && app.in && net && timer && !e->OpenDevice(e, "timer.device", UNIT_VBLANK, &timer->Request, 0)) {
         if (!e->OpenDevice(e, "amigappc-net.device", 0, &net->ios2_Req, 0)) app.net = net;
-        if (mode) watch(&app, mode == 2); else run(&app, timer_port, timer);
+        rc = 0;
+        if (mode == 3) {
+            app.talk = 1;
+            rc = get_status(&app) ? missing_dhcp(&app, carrier_of(app.view.flags)) : 20;
+        } else if (mode) watch(&app, mode == 2); else run(&app, timer_port, timer);
         if (app.net) e->CloseDevice(e, &net->ios2_Req);
         e->CloseDevice(e, &timer->Request);
-        rc = 0;
     }
     if (timer) e->FreeSysObject(e, ASOT_IOREQUEST, timer);
     if (net) e->FreeSysObject(e, ASOT_IOREQUEST, net);

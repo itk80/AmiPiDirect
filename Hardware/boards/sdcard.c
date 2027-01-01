@@ -63,7 +63,11 @@
 /* TTBR1 device mapping, independent of the current PPC translation root. */
 #define EMMC PI5_SD_HOST
 #else
+#ifdef CM4_SD_PROBE
+#define EMMC 0xfe340000UL /* BCM2711 identity-mapped EMMC2 */
+#else
 #define EMMC        0xf2340000UL
+#endif
 #endif
 enum { BLKSIZECNT = 0x04, ARG1 = 0x08, CMDTM = 0x0c, RESP0 = 0x10, DATA = 0x20, STATUS = 0x24, CONTROL0 = 0x28,
        CONTROL1 = 0x2c, INTERRUPT = 0x30, IRPT_MASK = 0x34, IRPT_EN = 0x38, CAPS = 0x40 };
@@ -103,7 +107,7 @@ enum { ST_OK, ST_ABSENT, ST_RANGE, ST_IO, ST_RETRY, ST_TIMEOUT, ST_CARD, ST_PROT
 #define PPC_SD_BOOT 0
 #endif
 /* The highest EMMC2 clock the firmware's answer is believed at. The raspi4b of QEMU answers 700 MHz: the bench
-   (harness/jit/os4.sh) builds with a higher bound. */
+   (the historical M5 OS4 harness) built with a higher bound. */
 #ifndef SD_CLOCK_MAX
 #define SD_CLOCK_MAX 300000000u
 #endif
@@ -186,15 +190,24 @@ int SDIRQLevel(void) { return __atomic_load_n(&sd_irq, __ATOMIC_ACQUIRE) == 3; }
 enum { SD_USED = 1, SD_BUSY = 2, SD_WRITE = 4, SD_CLOSED = 8, SD_ABORT = 16, SD_QUIET = 32, SD_STUCK = 64, SD_RESET_REQUESTED = 128 };
 static uint32_t sd_gate;
 #define SD_DENIED (SD_CLOSED | SD_RESET_REQUESTED)
+#ifndef CM4_SD_PROBE
 static uint8_t sd_mmio_lock;
+#endif
 
 static uint32_t gate(void) { return __atomic_load_n(&sd_gate, __ATOMIC_ACQUIRE); }
+#ifdef CM4_SD_PROBE
+/* Single CPU, all interrupts masked, no guest. Exclusive byte stores may
+   never succeed in the uncached diagnostic mapping. Order the I/O only. */
+static void mmio_lock(void) { asm volatile("dmb sy" ::: "memory"); }
+static void mmio_unlock(void) { asm volatile("dmb sy" ::: "memory"); }
+#else
 static void mmio_lock(void)
 {
     while (bb_take(&sd_mmio_lock,2))
         asm volatile("yield");
 }
 static void mmio_unlock(void) { bb_drop(&sd_mmio_lock,2); }
+#endif
 static inline uint32_t rd(int reg)
 {
     uint32_t value;
@@ -498,6 +511,18 @@ static int set_clock(uint32_t hz)
 /* Shared PIO path: sectors and the 64-byte CMD6 status. block_size is a multiple of four. */
 static int transfer_data(uint32_t cmd, uint32_t arg, uint32_t count, uint32_t block_size, uint8_t *buffer, int write)
 {
+#ifdef CM4_SD_PROBE
+#if defined(CM4_RW) && defined(CM4_RUN)
+    /* CPU0 is the sole EMMC2 owner. Allow only the checked 512-byte
+       block requests from the Direct write-and-readback path. */
+    if(write){
+        if(write!=1 || !count || count>8 || block_size!=512 ||
+           cmd!=(count>1?CMD(25,WRITEN):CMD(24,WRITE1)))return 0;
+    }else if(!(cmd & (1u << 4)))return 0;
+#else
+    if(write || !(cmd & (1u << 4)))return 0;
+#endif
+#endif
 #ifdef D57
     const int verify = write == 2;
     uint32_t mismatch = 0;
@@ -782,8 +807,21 @@ static int card_init_once(void)
     if (mmc) kprintf("[SD] eMMC: 25 MHz, four data lines\n");
     else if (!select_high_speed())
         return 0;
+#ifdef FB_WRITABLE
+    int cache_enabled = mmc && (scratch[33]&1);
+#endif
     if (!transfer(0, 1, scratch, 0))
         return 0;
+#ifdef FB_WRITABLE
+    /* Only the marked Direct installer, before the first published slice.
+       EXT_CSD.CACHE_CTRL was sampled above, before reading sector zero. */
+    if (!drive_size && fb_get(scratch,100)==FB_MAGIC) {
+        if (!block_addressed || cache_enabled || fb_get(scratch,108)==0x41444e56 ||
+            !fb_setup(transfer,card_sectors,scratch,FB_WRITABLE)) {
+            phase="first-boot"; return failure(ST_CARD);
+        }
+    }
+#endif
     if (scratch[510] == 0x55 && scratch[511] == 0xaa)
     {
         for (const uint8_t *p = scratch + 0x1be; p < scratch + 0x1fe; p += 16)

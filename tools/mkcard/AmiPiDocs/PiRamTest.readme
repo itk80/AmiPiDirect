@@ -1,0 +1,29 @@
+AmiPi Direct - PiRamTest
+========================
+
+Run a short memory test
+Save your work and close other applications. If the system is unstable,
+start with a small test. Avoid running benchmarks or large file transfers
+at the same time.
+
+1. Prepare the test
+Open PiRamTest in AmiPi Apps. Use Standard mode. Leave the receiver
+address blank for local testing. Check available memory. Quick 1 MiB
+requires at least 34 MiB of free RAM.
+
+2. Test the allocation
+Select Quick 1 MiB. The program allocates its own memory and runs all 16
+patterns once. Watch the error count. To cancel, click Stop and wait for
+the worker to finish before closing the window or restarting.
+
+3. Interpret the result
+Zero errors applies only to the region tested. If freezes occur after
+extended use, note the temperature in PiMon and repeat the test. Larger
+pattern tests leave 128 MiB free. The MMU test requires a size in
+multiples of 4 MiB and keeps at least 384 MiB free.
+
+4. Keep a report
+Save the report to RAM: and copy it to persistent storage before
+restarting. For an error, record the address, pattern, expected value and
+actual value where available. Include the firmware version. A memory test
+failure alone does not establish that the RAM hardware is defective.

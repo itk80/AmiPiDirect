@@ -19,7 +19,7 @@ unsigned direct_emmc_open(unsigned *info){
 #endif
     selected3=0;
     info[0]=info[1]=info[3]=0;info[2]=1;
-    loader_log("N5 NVME ONLY",SOURCE5);
+    loader_log("N5 NVME ONLY",START5);
 #ifndef DIRECT_CARD
     if(!eligible3(&s)){loader_log("N5 receipt rejected",0);return 0;}
 #endif

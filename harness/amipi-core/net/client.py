@@ -23,6 +23,19 @@ def query(host, command, port=6868):
                     return reply[3:]
             raise TimeoutError("no valid D14 reply")
 
+        if command=="diag6":return struct.unpack(">36I",ask(b"h"))
+        if command=="hvs6":
+            data=struct.unpack(">124I",ask(b"H"))
+            return [list(data[:16])]+[list(data[i:i+18]) for i in range(16,124,18)]
+        if command=="io4":
+            return dict(zip(("tx","rx","drops","enabled","link","mouse","keys","pending"),struct.unpack(">8I",ask(b"O"))))
+        if command=="gpu4":
+            return dict(zip(("version","hz","bins","renders","errors","optional_domain_rejected"),
+                            struct.unpack(">6I",ask(b"G"))))
+        if command=="irq4":
+            return dict(zip(("ticks","dec","external_samples","reads","writes","io",
+                             "cow_hits","cow_sectors","guest_errors","sd_errors","sd_reads","irq_test","frames"),
+                            struct.unpack(">13I",ask(b"K"))))
         if command=="timeline":
             raw=ask(b"T")
             if not 8<=len(raw)<=264 or len(raw)%4:
@@ -89,7 +102,7 @@ def query(host, command, port=6868):
         while True:
             reply=ask(b"L"+struct.pack(">I",len(log)))
             total,pos=struct.unpack(">II",reply[:8])
-            if pos!=len(log) or not pos<=total<=1024 or len(reply)-8>total-pos:
+            if pos!=len(log) or not pos<=total<=2048 or len(reply)-8>min(512,total-pos):
                 raise ValueError("invalid log offset")
             log.extend(reply[8:])
             if len(log)==total:
@@ -101,7 +114,7 @@ def query(host, command, port=6868):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host",type=ipaddress.IPv4Address)
-    parser.add_argument("command",choices=["timeline","progress","serial","ping","eth","log","input","net","queues","chip","bus","aga","paula","wakes","clocks"])
+    parser.add_argument("command",choices=["diag6","hvs6","gpu4","io4","irq4","timeline","progress","serial","ping","eth","log","input","net","queues","chip","bus","aga","paula","wakes","clocks"])
     args=parser.parse_args()
     try:
         print(query(args.host,args.command))

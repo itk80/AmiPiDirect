@@ -160,6 +160,14 @@ static inline a64 a_cset(int d, int c) { return a_csinc(d, A_ZR, A_ZR, c ^ 1); }
 
 /* Memory, base register plus an unsigned offset that is a multiple of the size (up to 4095 times the size) */
 static inline a64 a_mem(a64 op, int t, int n, int scaled) { return op | (a64)scaled << 10 | (a64)n << 5 | (a64)t; }
+/* The same with any offset the instruction can carry: where it is not such a multiple, the form with -256 to 255
+   (ldur, stur). The caller keeps to those ranges. */
+static inline a64 a_memo(a64 op, int t, int n, int off, int size)
+{
+    return off >= 0 && !(off % size) ? a_mem(op, t, n, off / size)
+                                     : (op & ~(a64)0x01000000) | ((a64)off & 0x1ff) << 12 | (a64)n << 5 | (a64)t;
+}
+static inline int a_memo_fits(int off, int size) { return (off >= 0 && !(off % size) && off / size <= 4095) || (off >= -256 && off <= 255); }
 static inline a64 a_ldr(int t, int n, int off) { return a_mem(0xb9400000, t, n, off / 4); }
 static inline a64 a_str(int t, int n, int off) { return a_mem(0xb9000000, t, n, off / 4); }
 static inline a64 a_ldrx(int t, int n, int off) { return a_mem(0xf9400000, t, n, off / 8); }

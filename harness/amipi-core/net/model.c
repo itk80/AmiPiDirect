@@ -10,6 +10,8 @@ static uint8_t mac[6];
 static uint32_t rc[0x10000/4],gem[1024],phy[32],sysid;
 static unsigned reset_writes,expected_phy=1;
 static bool rescal,train,pll;
+static unsigned reset_step,fan[32];
+static uint64_t asserted_at;
 static uint64_t ticks;
 static uint64_t bcm2712_cntpct(void){return ++ticks;}
 static uint64_t bcm2712_cntfrq(void){return 1000000;}
@@ -43,10 +45,23 @@ static uint32_t rd32le(uintptr_t a){
     if(a==BCM2712_RP1_SYSINFO_VA)return sysid;
     if(a==BCM2712_BCM2712_RESCAL_VA+8)return rescal;
     if(a==BCM2712_BCM2712_RESCAL_VA || a==BCM2712_BCM2712_RESET_VA+32)return 0;
+    if(a>=BCM2712_RP1_PWM1_VA && a<BCM2712_RP1_PWM1_VA+sizeof fan)
+        return fan[(a-BCM2712_RP1_PWM1_VA)/4];
     return *slot(a);
 }
 static void wr32le(uintptr_t a,uint32_t v){
     if(a==BCM2712_BCM2712_RESCAL_VA)return;
+    switch(a-BCM2712_RP1_BAR1_VA){
+    case 0xe7000:assert(v==16 && reset_step++==0);return;
+    case 0xf4014:assert(v==0x50 && reset_step++==1);return;
+    case 0xd4024:assert(v==5 && reset_step++==2);return;
+    case 0xe6004:assert(v==16 && reset_step++==3);asserted_at=ticks;return;
+    case 0xe6000:assert(v==16 && reset_step++==4 && ticks-asserted_at>=5000);return;
+    case 0x18088:case 0x1808c:case 0x18084:case 0xf8030:case 0xd805c:return;
+    }
+    if(a>=BCM2712_RP1_PWM1_VA && a<BCM2712_RP1_PWM1_VA+sizeof fan){
+        fan[(a-BCM2712_RP1_PWM1_VA)/4]=v;return;
+    }
     if(a==BCM2712_BCM2712_RESET_VA+24 || a==BCM2712_BCM2712_RESET_VA+28){
         assert(v==4096);reset_writes++;return;
     }
@@ -97,6 +112,15 @@ int main(void){
     ticks+=300000;phy[1]=0x24;phy[9]=0;phy[4]=phy[5]=256;
     poll_link();assert(speed==100);
     expected_phy=phy_addr=0;
-    assert(pi5_eth_init() && speed==100);
+    assert(p1_eth() && speed==100 && !reset_step);
+    p1_fan(0);assert(!fan[0]);
+    expected_phy=1;pi5b=true;phy[1]=0;
+    assert(p1_eth() && reset_step==5 && !speed && !mode && stage==5);
+    assert(!gem_send(data,64));
+    ticks+=300000;phy[1]=0x24;poll_link();assert(speed==100);
+    p1_fan(0);assert(fan[0]==0x80000008 && fan[0x50/4]==2078);
+    p1_fan(44000);assert(fan[0x50/4]==831);
+    p1_fan(72000);assert(fan[0x50/4]==2078);
+    puts("PASS P1 GPIO32 reset, PHY1 unplugged then 100 Mb/s, fan fallback and curve");
     puts("PASS CM5 MDIO 0 + PCIe cold/warm + 5 faults, GEM PHY 1000/down/100, two ring wraps, bad RX, busy TX");
 }

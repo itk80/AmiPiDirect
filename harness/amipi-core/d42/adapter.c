@@ -7,8 +7,26 @@ void *__wrap_tlsf_init_with_memory(void *p,uintptr_t bytes){
     return __real_tlsf_init_with_memory(p,0x2800000);
 }
 extern void __real_tick(unsigned);
+#ifdef RTG_STATS
+/* Where the guest is at each timer interrupt (1000 a second), for the port of host.c */
+extern int ppc_locate(const void *,uint32_t *);
+unsigned stat_ring[65536],stat_n;
+#if defined(CM4_RUN) && CM4_PEER
+#include "../c2/e6.h"
+#endif
+#endif
 void __wrap_tick(unsigned ignored){
     (void)ignored;
+#ifdef RTG_STATS
+    {
+        uint64_t at;uint32_t pc;
+        asm volatile("mrs %0,elr_el1":"=r"(at));
+        stat_ring[stat_n++&65535]=ppc_locate((const void *)at,&pc)==1?pc:(uint32_t)at|1;  /* odd: not in a block */
+#if defined(CM4_RUN) && CM4_PEER
+        e6_sample((volatile unsigned *)(HIGH+E6_BASE),stat_n,stat_ring[(stat_n-1)&65535]);
+#endif
+    }
+#endif
     /* X18 holds r12. Mark the asynchronous sample unavailable. */
     __real_tick(0xffffffffu);
 }

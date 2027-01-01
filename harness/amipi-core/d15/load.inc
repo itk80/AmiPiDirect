@@ -52,7 +52,11 @@ static void prepare_direct(uintptr_t dtb){
 #ifdef N5
     report("AMIPI LOADER NVME");
 #else
+#ifdef DIRECT_CARD
+    report("AMIPI LOADER SD/EMMC");
+#else
     report("AMIPI LOADER EMMC");
+#endif
 #endif
 #endif
     accepting=true;
@@ -110,13 +114,31 @@ static void launch(void){
     IO(0x68200004)=__builtin_bswap32(0x69000000+GUEST+SEED);
     unsigned info[]={(uintptr_t)screen.base,screen.width,screen.height,screen.pitch,screen.bytes};
     for(unsigned i=0;i<5;i++)IO(DISPLAY_INFO+4*i)=__builtin_bswap32(info[i]);
+#ifdef CM5_DATA
+    /* launch clears the whole worker area including PORT3 after PCIe probe. */
+    publish_fw_id();
+    struct port3 *mail=(void*)PORT3;
+    mail->state=0;
+    __atomic_store_n(&mail->reserved[0],data_probe_stage,__ATOMIC_RELEASE);
+#endif
     clean_range(0x44000000,0x69000000+TOTAL);
 #ifdef D39
     IO(0x68620000)=0;
     asm volatile("dsb sy":::"memory");
 #endif
+#if defined(DIRECT_WIFI) && !defined(CM4_MODEL)
+    wifi_early();
+#endif
+#ifdef P2_RP1
+    extern void p2_probe(void);
+    p2_probe();
+#endif
     report("START PPC");
+#ifdef BOOT_VERSION
+    boot_handoff();
+#else
     screen.base=0;
+#endif
 #ifdef CORE_2711
     started=release_workers((uintptr_t)worker);
     report(started?"SPIN OK":"SPIN FAIL");

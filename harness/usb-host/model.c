@@ -27,7 +27,11 @@ static FILE *modelDisk(void)
 #endif
     return tmpfile();
 }
+#ifdef P2_MMIO
+#define BASE (UINT64_C(0x1000000000)+(uintptr_t)m->host)
+#else
 #define BASE UINT64_C(0x800000000)
+#endif
 static void* memory(struct Model* m, uint64_t bus, size_t n)
 {
     assert(bus >= BASE && bus - BASE <= sizeof(*m->host));

@@ -50,14 +50,42 @@ static unsigned submit58(unsigned op){
         return r;
     }
     if(state!=IDLE58)return 9;
-    if(!id58 || id58>0x7fffffff || !in_drive(sectors,lba,count) ||
-       (op==0x102 && lba<4096))return 2;
+#ifdef DM_ASYNC
+    unsigned limit=DRIVE_LIMIT;
+#else
+    unsigned limit=sectors;
+#endif
+    if(!id58 || id58>0x7fffffff)return 2;
+#ifdef FAT_UNIT
+    int fat=!dm_disk && (lba&FAT_TAG);
+    if(fat){
+        if(!fat_bounds(lba^FAT_TAG,count) || count>DIRECT_MAX)return 2;
+    }else
+#endif
+    if(!in_drive(limit,lba,count))return 2;
+#ifndef DM_ASYNC
+    if(op==0x102 && lba<4096)return 2;
+#endif
     if(op==0x102){
         unsigned r=submit(3);
         if(r)return r;
     }
     q58.op=op;q58.first=lba;q58.n=count;q58.id=id58;
     q58.issued=d56_now();
+#ifdef FAT_UNIT
+    if(fat){
+        if(!fat_rw(lba,count,q58.bytes,op==0x102))return 3;
+        q58.result=0;publish58(DONE58);return 8;
+    }
+#endif
+#ifdef DM_ASYNC
+    if(dm_disk || (op==0x102 && lba<4096)){
+        if(!dm_async_local(lba,count,q58.bytes,op==0x102))return 2;
+        q58.result=0;
+        publish58(DONE58);
+        return 8;
+    }
+#endif
     publish58(QUEUED58);
     /* OS4 probes CAPS once, before CPU3 reaches gl_loop. Service early
        requests locally, preserving exactly the same retained protocol. */

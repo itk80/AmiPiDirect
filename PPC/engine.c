@@ -148,11 +148,13 @@ int ppc_locate(const void *exec_address, uint32_t *guest_pc)
 {
     const a64 *at = exec_address;
     struct ppc_block *b = pb_at(at);
-    uint32_t off, i;
+    uint32_t off, i, extra;
 
     if (!b) return at >= pb_exec(pb_region.base) && at < pb_exec(pb_region.keep) ? -1 : 0;     /* -1: the stubs */
     off = (uint32_t)(at - b->code);
-    for (i = b->bytes / 4; i-- > 1 && b->starts[i] > off; ) ;
+    extra = b->loop * (b->copies ? b->copies - 1u : 0);         /* translations of an unrolled loop beyond the first */
+    for (i = b->bytes / 4 + extra; i-- > 1 && b->starts[i] > off; ) ;
+    if (i >= b->loop + extra) i -= extra; else if (b->loop) i %= b->loop;
     *guest_pc = (b->pc & ~3u) + 4 * i;
     return 1;
 }
@@ -295,7 +297,6 @@ static int run(struct ppc_state *st)
     for (;;) {
         uint64_t why;
         uint32_t generation;
-
         if (st->events & st->event_mask) return PPC_EXIT_EVENT;
         if (!b && !(b = block_at(st, st->pc | st->mode))) return PPC_EXIT_EVENT;
         why = enter(st, b->code);

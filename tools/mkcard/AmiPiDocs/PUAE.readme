@@ -1,0 +1,38 @@
+AmiPi Direct - PUAE
+===================
+
+Set up Kickstart files and choose an Amiga model
+AmiPiPlay starts PUAE for you. Use the launcher to configure the emulator.
+You do not need to open the puae file from the desktop.
+
+1. Check the installation
+Open Shell and list the default emulator drawer.
+    List SYS:Utilities/AmiPiPlay/Emulator
+Look for the file named puae. If you selected a different drawer in
+Settings, check that location instead.
+
+2. Add your own ROM images
+Open Kickstarts in AmiPiPlay. Click Choose... for A500 (34.5), A600
+(40.63) or A1200 (40.68). Select a raw ROM file with any name. Selected
+means AmiPiPlay saved the path. If the file is missing or invalid, check
+the volume and ROM version.
+
+For automatic detection, click Auto and place the ROM next to puae using
+the matching name.
+    A500    kick34005.A500
+    A600    kick40063.A600
+    A1200   kick40068.A1200
+Check for an extra extension such as .rom. Keep game archives and backup
+copies of ROMs outside the Emulator drawer.
+
+3. Configure one game
+Select a title in AmiPiPlay. In Settings, check the model and video
+standard. Choose A1200 for a game that requires AGA. Change one option at
+a time. If a change to CPU accuracy or the sound filter makes the game run
+worse, restore the previous setting.
+
+If the archive is too large
+The 42 MiB limit includes the emulator, its arguments, other files in the
+Emulator drawer and the game. Check for duplicate files and try a smaller
+title. Each game's save archive has a separate 8 MiB limit. Back up
+WHDSaves before removing any files.

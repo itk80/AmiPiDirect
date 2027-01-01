@@ -29,14 +29,13 @@
 
 extern "C" {
 #include "support.h"
-#include "devicetree.h"
 #include "globals.h"
 #include "ppc_bridge.h"
 #define PPC_NO_LIBC_DECLS
 #include "ppc.h"
 }
 
-namespace Emu68 {
+namespace AmiPi {
 namespace PPC {
 
 /* The engine's own bytes sit in front of PPCState and the two views agree on every field the engine uses */
@@ -72,15 +71,7 @@ static void enter(PPCState *ctx, uint32_t vector, uint32_t srr1_bits, uint32_t s
     ctx->PC = vector | ((ctx->MSR & MSR_IP) ? 0xfff00000u : 0);
 }
 
-static uint32_t tbMul()
-{
-    static uint32_t mul;
-    if (!mul) {
-        mul = dt_get_property_value_u32(dt_find_node("/emu68"), "ppc-tb-mul", 1, 0);
-        if (!mul) mul = 1;
-    }
-    return mul;
-}
+static constexpr uint32_t tbMul() { return DIRECT_TB_MUL; }
 static inline uint64_t timer() { uint64_t t; __asm__ volatile("mrs %0, CNTPCT_EL0" : "=r"(t)); return t * tbMul(); }
 static inline uint64_t timeBase(PPCState *ctx) { return timer() + (((uint64_t)ctx->TBW[0] << 32) + ctx->TBW[1]); }
 
@@ -296,8 +287,7 @@ void PPCMainLoopOwn(PPCState *ctx)
     maskable.byte[offsetof(PPCState, INT.DEC) - offsetof(PPCState, INT64)] = 0xff;
 
     exec_delta = 0x0000001000000000LL;
-    ppc_init(globals.ppc_jit_virt_base,
-             dt_get_property_value_u32(dt_find_node("/emu68"), "ppc-jit-size", 0, FALSE) << 20, exec_delta);
+    ppc_init(direct_jit_base, DIRECT_JIT_BYTES, exec_delta);
     kprintf("[PPC] own engine\n");
 
     for (;;)
@@ -334,23 +324,23 @@ void PPCMainLoopOwn(PPCState *ctx)
 }
 
 } // PPC
-} // Emu68
+} // AmiPi
 
 /* What the engine asks of the platform */
 extern "C" int ppc_plat_fetch_open(struct ppc_state *st, uint32_t pc)
 {
-    return Emu68::PPC::PPCMMUFetch((Emu68::PPC::PPCState *)((uint8_t *)st + PPC_PRIVATE), pc);
+    return AmiPi::PPC::PPCMMUFetch((AmiPi::PPC::PPCState *)((uint8_t *)st + PPC_PRIVATE), pc);
 }
 extern "C" uint32_t ppc_plat_fetch(uint32_t pc) { return PPC_FETCH32(pc); }
 extern "C" void ppc_plat_fetch_close(struct ppc_state *st)
 {
-    Emu68::PPC::PPCMMUSelect((Emu68::PPC::PPCState *)((uint8_t *)st + PPC_PRIVATE));
+    AmiPi::PPC::PPCMMUSelect((AmiPi::PPC::PPCState *)((uint8_t *)st + PPC_PRIVATE));
 }
 extern "C" void ppc_plat_flush(void *start, void *end)
 {
     const uint32_t length = (uint32_t)((uintptr_t)end - (uintptr_t)start);
 
-    arm_flush_cache((uintptr_t)start - Emu68::PPC::exec_delta, length);
+    arm_flush_cache((uintptr_t)start - AmiPi::PPC::exec_delta, length);
     arm_icache_invalidate((uintptr_t)start, length);
 }
 

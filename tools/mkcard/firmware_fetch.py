@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import struct
 import tempfile
 import urllib.parse
 import urllib.request
@@ -60,6 +61,20 @@ def collect(cache, offline=False):
                 print('Downloading', name, 'from', pin['repository'], pin['revision'][:12])
                 files[name] = download(pin, path)
     return files
+
+
+def pack_radio(files):
+    blob=bytearray(b'AP603WF1'+struct.pack('<II',3,0))
+    for name in ('cyfmac43455-sdio.bin','cyfmac43455-sdio.clm_blob','brcmfmac43455-sdio.txt'):
+        data=files[name]
+        if not data or len(data)>(65536 if name.endswith('.txt') else 1048576):
+            raise ValueError(name)
+        blob+=bytes(-len(blob)%4096)+struct.pack('<32sII32s',name.encode(),len(data),0,hashlib.sha256(data).digest())
+        blob+=bytes(-len(blob)%4096)+data
+    blob+=bytes(-len(blob)%4096)
+    if len(blob)>1048576:
+        raise ValueError('Radio payload exceeds 1 MiB')
+    return blob
 
 
 def main():

@@ -25,6 +25,13 @@
 #define PPC_BLOCK_INSNS 256             /* guest instructions in one block, at most */
 #endif
 #define PPC_BLOCK_ROOM (PPC_BLOCK_INSNS * 96)    /* words of region one block may take */
+#ifndef PPC_UNROLL
+/* Limit: with 4 the unit tests pass and OS4 runs when it is switched on in the running system, but a cold start of
+   OS4 on the CM4 stops now and then (2026-12-30; the loop at 0x0ff50790 of a system module was involved, its results
+   checked and right). Off until that is understood. */
+#define PPC_UNROLL 1                    /* times a short loop of one block is translated in a row; 1: not at all */
+#endif
+#define PPC_UNROLL_INSNS 8              /* the longest loop that is: its copies stay in reach of a tbz (32 KiB) */
 
 struct ppc_link;
 
@@ -33,6 +40,8 @@ struct ppc_block {
     a64 *code;                  /* where to enter, as an address to execute */
     uint16_t *starts;           /* for each guest instruction, where its code begins, in words from code */
     uint32_t words;             /* length of the code */
+    uint8_t loop, copies;       /* its first `loop` instructions are a loop translated `copies` times in a row (0: none);
+                                   starts[] has an entry for each translation, in the order of the code */
 #if PPC_COUNTERS
     uint32_t body;              /* of that, what stands for instructions: the rest asks for targets */
     uint32_t *ops;              /* the guest instructions, for ppc_sample() */

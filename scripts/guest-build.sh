@@ -20,8 +20,17 @@ cc -DSD_EXPLICIT_SELF /drivers/microSD/os4_device.c -o sd.o
 link -T /h/sd/os4.ld sd.o -o amigappc-sd.device
 cc -DSD_EXPLICIT_SELF -DUSB_AUTOMOUNT=1 -I/usb /drivers/USB/os4_device.c -o usb-device.o
 link -T /h/sd/os4.ld usb-device.o -o amigappc-usb.device
-cc -DETH_EXPLICIT_SELF /drivers/Ethernet/os4_ethernet.c -o ethernet.o
-link -T "$r/os4.ld" ethernet.o -o amigappc-ethernet.device
+# Direct routes Ethernet through APWF at 0xf70200. APET overlaps USB.
+cc -DWIFI_EXPLICIT_SELF -I/pinet /drivers/WiFi/os4_wifi.c -o wifi-dev.o
+link -T /h/sd/os4.ld wifi-dev.o -o amigappc-net.device
+cc /h/amipi-core/c2/nvcheck.c -o nvcheck.o
+link -T /h/sd/os4.ld nvcheck.o -o DirectNV
+cp /h/amipi-core/c2/n6-ro/NVData NVData
+powerpc-linux-gnu-objcopy --globalize-symbol=init wifi-dev.o net-test.o
+powerpc-linux-gnu-objcopy --redefine-sym _start=probe_nv nvcheck.o nv-test.o
+cc /h/amipi-core/c2/card-ports-test.c -o ports-test.o
+test_ppc --section-start=.mock_sd=0x00f70000 ports-test.o net-test.o nv-test.o
+echo "PASS QEMU PPC APWF init and DirectNV"
 cc "$r/softcomp.c" -o soft.o
 link -T "$r/os4.ld" soft.o -o SoftComposite
 cc -DAMIPI_DIRECT_SCAN "$r/card.c" -o card.o
@@ -51,7 +60,7 @@ cc -Wno-unused-function "$d/os4/minigl.c" -o minigl.o
 link -T "$r/os4.ld" minigl.o $objects -o minigl.library
 cc "$d/test/os4/gllib.c" -o gllib.o
 link -T /h/sd/os4.ld gllib.o -o GLLib
-for f in SoftComposite amigappc-sd.device amigappc-usb.device amigappc-ethernet.device AmigaPPCRTG.card DirectInit W3D_AmigaPPC.library minigl.library GLLib; do
+for f in SoftComposite amigappc-sd.device amigappc-usb.device amigappc-net.device DirectNV AmigaPPCRTG.card DirectInit W3D_AmigaPPC.library minigl.library GLLib; do
  test -z "$(powerpc-linux-gnu-nm -u "$f")"
  sha256sum "$f"
 done

@@ -5,20 +5,36 @@
 static uint16_t *cow_index;
 static uint8_t *cow_data;
 static unsigned cow_used, cow_hits;
+#if defined(CM4_RUN) && defined(D17)
+/* The first 384 KiB of the old 16 MiB index hold slots followed by LBA tags.
+ * At most half the slots are live. Resolve each collision again during insertion. */
+static unsigned cow_slot(unsigned lba,int insert){
+    uint32_t *tag=(uint32_t *)(cow_index+2*COW_LIMIT);
+    unsigned i=(lba*2654435761u)&(2*COW_LIMIT-1);
+    while(cow_index[i] && tag[i]!=lba)i=(i+1)&(2*COW_LIMIT-1);
+    if(insert)tag[i]=lba;
+    return i;
+}
+#else
+#define cow_slot(lba,insert) (lba)
+#endif
 static int cow_put(uint32_t lba, unsigned count,const uint8_t *data)
 {
-#ifdef D17
+#if defined(CM4_RUN) && defined(D17)
+    if (!cow_index || !count || count>8 || lba>0x80000000u-count) return 7;
+#elif defined(D17)
     /* D17 submit checks the actual drive size before accessing this table. */
     if (!cow_index || !count || count>8 || lba>0x2000000u-count) return 7;
 #else
     if (!cow_index || !count || count>8 || lba>8388608u-count) return 7;
 #endif
     unsigned extra=0;
-    for (unsigned i=0;i<count;i++) extra+=!cow_index[lba+i];
+    for (unsigned i=0;i<count;i++) extra+=!cow_index[cow_slot(lba+i,0)];
     if (extra>COW_LIMIT-cow_used) return 3;
     for (unsigned i=0;i<count;i++) {
-        unsigned idx=cow_index[lba+i];
-        if (!idx) cow_index[lba+i]=idx=++cow_used;
+        unsigned slot=cow_slot(lba+i,1);
+        unsigned idx=cow_index[slot];
+        if (!idx) cow_index[slot]=idx=++cow_used;
         memcpy(cow_data+(idx-1)*512,data+i*512,512);
     }
     return 0;
@@ -27,7 +43,7 @@ static void cow_get(uint32_t lba,unsigned count,uint8_t *data)
 {
     if (!cow_index) return;
     for (unsigned i=0;i<count;i++) {
-        unsigned idx=cow_index[lba+i];
+        unsigned idx=cow_index[cow_slot(lba+i,0)];
         if (idx) {
             memcpy(data+i*512,cow_data+(idx-1)*512,512);
             cow_hits++;

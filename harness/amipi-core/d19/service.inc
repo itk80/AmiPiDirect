@@ -24,6 +24,7 @@ static void net_sample(uint64_t now){
     }
 }
 #endif
+#ifndef CM4_RUN
 static unsigned property(unsigned tag,unsigned id,int second,unsigned rate){
     static volatile unsigned m[9] __attribute__((section(".dma"),aligned(64)));
     static bool failed;
@@ -55,6 +56,9 @@ static void sensor_tick(uint64_t now){
     int mc=450000-550*(int)(sample&1023);
     unsigned values[]={0,0,(sample&65536)&&mc>0?(unsigned)mc:0,prop(0x30046,0,0),
         prop(0x30002,3,1),prop(0x30047,3,1),prop(0x30003,1,1),prop(0x10002,0,0)};
+#if defined(D19) && !defined(CORE_2711)
+    p1_fan(values[2]);
+#endif
     for(unsigned i=2;i<8;i++)__atomic_store_n(&net->mon[i],__builtin_bswap32(values[i]),__ATOMIC_RELEASE);
 #ifdef D22
     clock_add(&clocks,values[5],values[3],values[2]);
@@ -62,21 +66,61 @@ static void sensor_tick(uint64_t now){
     samples++;
     __atomic_store_n(&net->mon[1],__builtin_bswap32(samples),__ATOMIC_RELEASE);
 }
+#endif
+#ifdef DIRECT_WIFI
+#include "../../../Hardware/wifi/service.h"
+static struct RadioService wlan;
+static struct SDIO *station;
+static uint8_t radio_mac[6];
+static bool deliver(const uint8_t *,unsigned);
+static void radio_poll(void){
+    static uint64_t next;
+    static uint8_t rxbuf[FRAME_SIZE];
+    if(!wlan.sdio)return;
+    uint64_t now=counter(),hz=GET(cntfrq_el0);
+    if(now<next && !__atomic_load_n(&net->radio.command,__ATOMIC_ACQUIRE)
+       && !(mode && wlan.via_radio))return;
+    next=now+hz/1000;
+    radio_step(&wlan,!!mode,(uint32_t)(now/hz*1000+now%hz*1000/hz));
+    for(unsigned i=0;i<8;i++){
+        unsigned n=radio_receive(&wlan,rxbuf);
+        if(!n)break;
+        deliver(rxbuf,n);
+    }
+}
+static bool station_send(const uint8_t *data,unsigned len){
+    if(mode)return gem_send(data,len);
+    return radio_send(&wlan,data,len);
+}
+#else
+#define station_send gem_send
+#endif
 static void net_on(void){
+#ifdef DIRECT_WIFI
+    if(station){
+        if(!same6(mac,radio_mac))report("WIFI E8 MAC MISMATCH");
+        else report(radio_attach(&wlan,&net->radio,station)?"WIFI APWF OK":"WIFI E9 ATTACH");
+    }
+#endif
     copy6(net->mac,mac);
     __atomic_store_n(&net->ready,1,__ATOMIC_RELEASE);
 }
 static void net_poll(void){
+#ifdef DIRECT_WIFI
+    radio_poll();
+    __atomic_store_n(&net->link,!!mode || wlan.via_radio,__ATOMIC_RELEASE);
+#else
     __atomic_store_n(&net->link,!!mode,__ATOMIC_RELEASE);
+#endif
     struct Frame *f=peek_frame(&net->tx);
     if(!f)return;
     unsigned n=frame_size(f);
 #ifdef D22
     unsigned depth=(uint8_t)(__atomic_load_n(&net->tx.head,__ATOMIC_ACQUIRE)-net->tx.tail);
     if(depth>tx_peak)tx_peak=depth;
-    if(!gem_send(f->data,n)){tx_busy++;return;}
+    if(!station_send(f->data,n)){tx_busy++;return;}
 #else
-    if(!gem_send(f->data,n))return;
+    if(!station_send(f->data,n))return;
 #endif
     if(n>=34 && f->data[12]==8 && f->data[13]==0 && f->data[26] && f->data[26]<224){
         ip=be(f->data+26);

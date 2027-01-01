@@ -26,9 +26,24 @@ static unsigned map(unsigned a,unsigned b,unsigned va,void(*g)(unsigned,uint8_t*
 static unsigned sent58;
 #define SEND58(v) (sent58=(v))
 #endif
+#ifdef TEST_DM
+#include "../hdd/gate.h"
+static struct dm_work workspace;
+#undef AT
+#define AT(pa) ((pa)==0x5b400000u?(uint8_t*)&workspace:region+((pa)-0x44800000u))
+#define GET(x) 1u
+unsigned dm_capacity(void){return 9000;}
+unsigned dm_extra(int create){return 0;}
+int dm_store(unsigned a,uint8_t *p){assert(0);return 0;}
+int dm_secondary(unsigned a,unsigned n,uint8_t *p,unsigned op){
+    if(op){assert(a>=4096);commits++;memcpy(media,p,n*512);}
+    else memcpy(p,media,n*512);
+    return 1;
+}
+#endif
 #include "../../direct-os4/jit/disk.inc"
 unsigned d56_ticks[7];
-unsigned direct_emmc_open(unsigned *info){return 9000;}
+unsigned direct_emmc_open(unsigned *info){return 0x800000;}
 int direct_emmc_write(unsigned a,unsigned n,uint8_t *p){
     commits++; memcpy(media,p,512*n);return 1;
 }
@@ -37,7 +52,23 @@ int direct_emmc_read(unsigned a,unsigned n,uint8_t *p){
 }
 int main(void){
     disk_init();
-#ifdef D58
+#ifdef TEST_DM
+    assert(!wake58());
+    assert(disk(36,0,0)==0x53440113 && disk(76,0,0)==1 && disk(80,0,0)==9000);
+    disk(4,0,1);disk(8,1,1);disk(12,0x44800000,1);disk(40,1,1);
+    for(unsigned u=0;u<=7;u++){
+        disk(0,(u<<16)|2,1);assert(status==2 && !commits);
+        disk(0,(u<<16)|0x102,1);assert(status==2 && !commits);
+    }
+    assert(!dm_access(42,0x444d0102,1));
+    region[3]=43;disk(0,0x10102,1);assert(status==8&&!commits);
+    disk(60,1,1);
+    disk(40,2,1);disk(0,0x10101,1);assert(status==8);
+    region[3]=0;disk(0,0x103,1);assert(!status&&region[3]==43);disk(60,2,1);
+    assert(!dm_access(42,0x444d0302,1)&&!commits);
+    disk(4,4096,1);disk(40,3,1);disk(0,0x10102,1);
+    assert(status==8&&commits==1&&media[3]==43);
+#elif defined(D58)
     assert(disk(36,0,0)==0x53440103);
     disk(4,4096,1);disk(8,1,1);disk(40,1,1);disk(0,0x101,1);
     assert(status==8 && state58()==DONE58 && q58.local==1);

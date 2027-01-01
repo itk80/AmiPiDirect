@@ -138,9 +138,13 @@ static int read1(void *ctx,uint64_t lba,unsigned count,uint8_t *dst){
 #ifdef N7
 static unsigned max7;
 #endif
+#if !defined(CM4_NVME) || defined(CM4_NVBOOT)
 #include "test2.inc"
+#endif
 static int probe1(void){
+#ifndef CM5_DATA
     static uint8_t buf[4096];
+#endif
     uint64_t cap=IO(BAR1);
     cap|=(uint64_t)IO(BAR1+4)<<32;
     metric1("N1 CAP",cap);
@@ -185,6 +189,7 @@ static int probe1(void){
     metric1("N1 BLOCKS",disk.blocks);metric1("N1 BYTES",disk.bytes);
     if(disk.blocks<4096 || !issue1(0,5,0,dma1(pool1.cq[1]),7<<16|1,1) ||
        !issue1(0,1,0,dma1(pool1.sq[1]),7<<16|1,1<<16|1))return 0;
+#ifndef CM5_DATA
     uint64_t lbas[]={0,1,2048,disk.blocks/2,disk.blocks-1};
     for(unsigned k=0;k<5;k++){
         if(!read0(&disk,lbas[k],1,buf,sizeof buf))return 0;
@@ -200,5 +205,11 @@ static int probe1(void){
         for(unsigned i=0;i<disk.bytes;i++)if(pool1.data[i]!=buf[i])return 0;
     }
     report("N1 READ OK");
+#endif
+#ifdef CM4_NVME
+    nv4_media=disk;nv4_media.context=&nv4_media;
+    return 1;
+#else
     return test2(&disk,model);
+#endif
 }

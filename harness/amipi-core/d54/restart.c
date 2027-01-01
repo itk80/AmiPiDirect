@@ -23,7 +23,7 @@ int main(int argc,char **argv){
     assert(argc==3);
     int fresh=!strcmp(argv[1],"write");
     assert(fresh || !strcmp(argv[1],"read"));
-    size=!strcmp(argv[2],"4")?0x800000:0x1400000;
+    size=!strcmp(argv[2],"4")?0x800000:!strcmp(argv[2],"32")?0x4000000:0x1400000;
     disk=fopen("test.card",fresh?"wb+x":"rb");assert(disk);
     unsigned info[4];
     assert(__wrap_direct_emmc_open(info)==size);

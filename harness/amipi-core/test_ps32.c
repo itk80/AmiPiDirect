@@ -1,9 +1,16 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <stdio.h>
 #include <assert.h>
+#ifndef DIRECT_W4
+#define DIRECT_W4 1
+#endif
 #include "rp1.c"
 static void silent(const char *s){(void)s;}
 int main(void){
+    assert(play_joy_read(0xc1dff00c,false));
+    assert(!play_joy_read(0xc1dff00c,true));
+    assert(!play_joy_read(0x01dff00c,false));
+    assert(!play_joy_read(0xc1dff00e,false));
     unsigned tests=0;
     for(enum fault f=GOOD;f<=STOP_ERROR;f++){
         if(D14_BUS==3 && f>=NO_GRANT && f<STOP_ERROR)continue;

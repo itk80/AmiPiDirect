@@ -6,8 +6,67 @@ extern unsigned rtg3dV3dExecute(unsigned,unsigned,void*(*)(unsigned,int),uint8_t
 extern unsigned user_host_port(unsigned,int,unsigned);
 extern void user_host_keep(const void*,uintptr_t),user_host_held(int(*)(void));
 #define STATE22(off) (*(volatile unsigned*)AT(0x68201000+(off)))
+#ifdef DIRECT_W4
+#include "../../whdload/w4/irq.inc"
+#include "../../whdload/w4/control.inc"
+#define RUN22 w4_run
+#else
+#define RUN22 user_host_held
+#endif
+#ifndef CM4_MESA
 static int ready22;
+#endif
 uint64_t BPPCRamHost(unsigned a,unsigned n){return direct_span(a,n);}
+#if defined(CM4_MESA) || defined(DIRECT_W4)
+static void wake_gl(void){
+    asm volatile("dsb sy":::"memory");
+    STATE22(0x64)=1;
+    /* CPU3 polls the physical address with caches off in worker.S.
+       DSB alone lets this flag stay dirty until well into User-startup. */
+    asm volatile("dc cvac,%0; dsb sy; sev"::"r"(&STATE22(0x64)):"memory");
+    uint64_t start=GET(cntpct_el0),limit=GET(cntfrq_el0)/2;
+    while(!STATE22(0x68)){
+        if(GET(cntpct_el0)-start>=limit){
+            say("MESA CPU3 timeout\n");
+            return;
+        }
+    }
+    asm volatile("dmb ish":::"memory");
+    say("MESA before PPC\n");
+}
+#endif
+#ifdef CM4_MESA
+#ifdef CM4_MESA_PROFILE
+/* Only expose timing lines from the GL server, never arbitrary client text. */
+void cm4_gl_output(const uint8_t *text,uint64_t n){
+    static char line[512];
+    static unsigned used;
+    for(uint64_t i=0;i<n;i++){
+        if(text[i]=='\n'){
+            line[used]=0;
+            const char *prefix="gl server: ";
+            unsigned j=0;
+            while(prefix[j] && line[j]==prefix[j])j++;
+            if(!prefix[j] && line[j]>='0' && line[j]<='9'){
+                say(line);put(10);
+            }
+            used=0;
+        }else if(used+1<sizeof line)line[used++]=text[i];
+    }
+}
+void cm4_gl_event(const char *name,const uint64_t *v,unsigned n){
+    say(name);
+    for(unsigned i=0;i<n;i++)hex(v[i]);
+    put(10);
+}
+void cm4_gl_profile(const uint64_t *v,unsigned n){cm4_gl_event("GLPROF ",v,n);}
+#endif
+static void gl_init(void){
+    if(!STATE22(0x60))return;
+    user_host_keep(AT(0x50800000),STATE22(0x60));
+    wake_gl();
+}
+#else
 static void *gl_guest(unsigned va,int wr){
     unsigned pa=video_translate(va);
     return pa?(void*)AT(pa):NULL;
@@ -52,10 +111,15 @@ static void gl_init(void){
     if(rc)return;
     ready22=1;
     user_host_keep(AT(0x50800000),STATE22(0x60));
+#ifdef DIRECT_W4
+    wake_gl();
+#else
     asm volatile("dsb sy":::"memory");
     STATE22(0x64)=1;
     asm volatile("dsb sy; sev":::"memory");
+#endif
 }
+#endif
 void setup_gl(void){
     *(uint64_t*)0x53109008=0x40000705;
     SET(ttbr0_el1,0x53109000);SET(ttbr1_el1,0x53101000);
@@ -96,18 +160,51 @@ volatile uint8_t *pi5_rtg_whole(unsigned w,unsigned h,unsigned *pitch){
     STATE22(0x70)=~0u;
     return (void*)AT(0x52400000);
 }
+#ifdef CM4_MESA
+#include "../c2/activity.h"
+static int gl_pulse4(void){
+    static uint64_t next;
+    uint64_t now=GET(cntpct_el0);
+    if(now>=next){
+        next=now+GET(cntfrq_el0)/100;
+        struct Activity4 *a=(void*)AT(ACTIVITY4_PA);
+        __atomic_store_n(&a[3].stamp,now,__ATOMIC_RELEASE);
+    }
+    return 0;
+}
+#endif
 void gl_loop(void){
+#if defined(D58) && defined(DIRECT_W4)
+    /* Publish the worker before acknowledging readiness to the PPC core. */
+    __atomic_store_n(&q58.worker,1,__ATOMIC_RELEASE);
+#endif
+#if defined(CM4_MESA) || defined(DIRECT_W4)
+    say("MESA CPU3 ready\n");
+    asm volatile("dmb ishst":::"memory");
+    STATE22(0x68)=1;
+#else
     STATE22(0x68)=1;
     say("MESA CPU3 ready\n");
+#endif
 #ifdef D58
+#ifndef DIRECT_W4
     __atomic_store_n(&q58.worker,1,__ATOMIC_RELEASE);
+#endif
     for(;;){
         service58(1);
-        user_host_held(NULL);
+        RUN22(NULL);
         if(state58()!=QUEUED58)__asm__ volatile("wfe":::"memory");
     }
 #else
-    for(;;){asm volatile("wfe":::"memory");user_host_held(NULL);}
+#ifdef CM4_MESA
+    for(;;){
+        gl_pulse4();
+        asm volatile("wfe":::"memory");
+        RUN22(gl_pulse4);
+    }
+#else
+    for(;;){asm volatile("wfe":::"memory");RUN22(NULL);}
+#endif
 #endif
 }
 

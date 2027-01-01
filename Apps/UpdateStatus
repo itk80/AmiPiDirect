@@ -1,0 +1,6 @@
+; SPDX-License-Identifier: MPL-2.0
+If EXISTS SYS:C/DirectUpdate
+  Run >NIL: <NIL: *>NIL: SYS:C/DirectUpdate GUI
+Else
+  Echo "DirectUpdate is not installed on this system."
+EndIf

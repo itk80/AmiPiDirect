@@ -26,9 +26,10 @@ static uint8_t check_data[DIRECT_MAX*512] __attribute__((aligned(64)));
 unsigned __wrap_direct_emmc_open(unsigned *info){
     writable=0;
     sectors=loader_open42(info);
+#ifdef DIRECT_CARD
+    int approved=direct_area(info[0],sectors);
+#else
     int approved=sectors==EXPECTED54;
-#if defined(DIRECT_CARD) && !defined(N5)
-    approved |= sectors==0x800000;
 #endif
     if(!approved || info[0]!=0x40000 || info[1]!=sectors || info[2]){
         loader_log("D54 LAYOUT FAIL",sectors);
@@ -87,3 +88,14 @@ fail:
     loader_log("D54 WRITE FAIL LBA",first);
     return 0;
 }
+
+#if defined(DIRECT_CARD) && defined(D58) && !defined(N5)
+/* Only the validated journal replay reaches this entry, on an idle APSD.
+ * Readback is performed by dm_command_run after each sector. */
+int dm_store(unsigned a,uint8_t *p){
+    if(!writable || a>=4096 || !p)return 0;
+    if(__real_direct_emmc_write(a,1,p))return 1;
+    writable=0;
+    return 0;
+}
+#endif

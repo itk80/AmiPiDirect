@@ -17,6 +17,12 @@
 void *memcpy(void *to, const void *from, unsigned long n) { char *t = to; const char *f = from; while (n--) *t++ = *f++; return to; }
 void *memset(void *to, int c, unsigned long n) { char *t = to; while (n--) *t++ = c; return to; }
 
+#ifdef GL_LIFETIME_TEST
+static unsigned sampling, before, gaps, samples, ended;
+static void check_owner(void);
+#define gw_pause() check_owner()
+#define gw_gone() ended
+#endif
 #include "client.h"
 
 #define RING_BYTES 0x200000u
@@ -29,6 +35,17 @@ static void number(uint32_t v) { char b[11]; int n = 10; b[10] = 0; do b[--n] = 
 static void check(const char *what, int ok) { if (!ok) { say("FAIL "); say(what); say("\n"); failures++; } }
 static uint32_t ms(void) { struct DateStamp t; d->DateStamp(d, &t); return (uint32_t)t.ds_Minute * 60000u + (uint32_t)t.ds_Tick * 20u; }
 
+#ifdef GL_LIFETIME_TEST
+/* Keep sampling until the first Init reply, including the time spent
+   loading the server. A new run counter means there will be no reply. */
+static void check_owner(void) {
+    if (!sampling) return;
+    unsigned v=port[62];
+    samples++;
+    if ((v^before)&0xff00) ended=1;
+    else if (!(v&6)) gaps++;
+}
+#endif
 static struct gw ring;
 static float tri[3][5] = { { -1, -1, 0, 0, 0 }, { 1, -1, 0, 1, 0 }, { 0, 1, 0, 0, 1 } };
 static uint16_t texels[4] = { 0xfc00, 0xfc00, 0xfc00, 0xfc00 };     /* 5-6-5 as the Amiga has it: r31 g32 b0 */
@@ -63,10 +80,25 @@ int _start(char *args, int length, struct ExecBase *sys)
     port[61] = (uint32_t)where[0].PhysicalAddress;
     if (port[61] != (uint32_t)where[0].PhysicalAddress) { say("GLTest: the firmware did not take the ring's address\n"); return 20; }
     gw_open(g, memory, RING_BYTES);
+#ifdef GL_LIFETIME_TEST
+    unsigned tail = 0;
+    before = port[62];
+    sampling = 1;
+#endif
     port[62] = 0x474c524e;      /* the server starts and finds the ring */
 
     t0 = ms();
     check("Init", gw_Init(g, 640, 480, 0) == 0);
+#ifdef GL_LIFETIME_TEST
+    sampling=0;
+    say("idle samples before Init: "); number(gaps); say(" / "); number(samples); say("\n");
+    check("launch busy", !gaps && samples);
+    if (ended) {
+        say("server exited at startup\n");
+        if (!(port[62]&6)) { e->EndDMA(e, memory, RING_BYTES, 0); e->FreeVec(e, memory); }
+        return 20;
+    }
+#endif
     t1 = ms();
     say("server ready after "); number(t1 - t0); say(" ms\n");
     gw_GenTextures(g, 1, &name);
@@ -120,8 +152,17 @@ int _start(char *args, int length, struct ExecBase *sys)
     check("nothing dropped by the library", g->dropped == 0);
     number(g->write); say(" bytes of calls written\n");
     gw_Exit(g);
-    for (t0 = ms(); (port[62] & 2) && ms() - t0 < 5000; ) d->Delay(d, 5);     /* the server has left before the ring goes */
-    if (port[62] & 2) { say("GLTest: the server did not leave, the ring stays\n"); return 20; }
+#ifdef GL_LIFETIME_TEST
+    for (unsigned i=0; i<200000; i++) {
+        unsigned v=port[62];
+        if ((v^before)&0xff00) break;
+        if (!(v&6)) tail++;
+    }
+    say("idle samples before completion: "); number(tail); say("\n");
+    check("exit busy", !tail);
+#endif
+    for (t0 = ms(); (port[62] & 6) && ms() - t0 < 5000; ) d->Delay(d, 5);     /* the server has left before the ring goes */
+    if (port[62] & 6) { say("GLTest: the server did not leave, the ring stays\n"); return 20; }
     e->EndDMA(e, memory, RING_BYTES, 0);
     e->FreeVec(e, memory);
     say(failures ? "FAIL\n" : "PASS an AmigaOS program drew with OpenGL through Mesa on the ARM\n");

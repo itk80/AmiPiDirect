@@ -10,6 +10,19 @@ static void input_tick(uint64_t now)
     if(!op)return;
     asm volatile("dmb ish":::"memory");
     unsigned n=((unsigned)m[1]<<8)|m[2];
+#ifdef DIRECT_W4
+    if(((op==1 && n && n<=1024) || (op==2 && n==3)) && mget(&MEDIA4->session)){
+        static unsigned last_session,ctrl;
+        if(last_session!=w4.session){ctrl=0;last_session=w4.session;}
+        if(op==1){
+            unsigned raw=m[4+pos];
+            if((raw&127)==0x63)ctrl=!(raw&128);
+            if(ctrl && raw==0x59)user_host_stop(w4.session); /* Ctrl + F10 */
+        }
+        if(!minput(MEDIA4,op,m+4+pos,n))return;
+        if(op==1 && ++pos<n)return;
+    }else
+#endif
     if(op==1 && n && n<=1024){
         if(now<next || (bus.pending&8) || !(bus.mask&8) || (bus.cia[14]&64))return;
         unsigned raw=m[4+pos++];

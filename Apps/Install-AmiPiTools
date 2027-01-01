@@ -1,0 +1,87 @@
+.KEY SYSTEM/K
+.BRA {
+.KET }
+.DEF SYSTEM "SYS:"
+; SPDX-License-Identifier: MPL-2.0
+; Install-AmiPiTools: install AmiPiHDD, PiMon and PiNet of AmiPi Direct into an installed AmigaOS 4.1. From a Shell:
+;   CD <this folder>
+;   Execute Install-AmiPiTools
+; SYSTEM=<volume or drawer/> installs into another place than SYS:. No restart is needed for PiMon.
+; The programs and S/Network-Startup from before the first run stay in SYS:AmiPiDirect-backup.
+FailAt 10
+If NOT EXISTS AmiPiHDD
+  Echo "AmiPiHDD missing. Extract the complete archive."
+  Quit 20
+EndIf
+If NOT EXISTS PiMon
+  Echo "Run this script from the folder with the programs (CD there first)."
+  Quit 20
+EndIf
+If NOT EXISTS PiNet
+  Echo "PiNet missing. Extract the complete archive."
+  Quit 20
+EndIf
+If NOT EXISTS PiMon.info
+  Echo "PiMon.info missing. Extract the complete archive."
+  Quit 20
+EndIf
+If NOT EXISTS PiNet.info
+  Echo "PiNet.info missing. Extract the complete archive."
+  Quit 20
+EndIf
+If NOT EXISTS {SYSTEM}S/Network-Startup
+  Echo "No S/Network-Startup on {SYSTEM} - not an installed AmigaOS 4.1."
+  Quit 20
+EndIf
+If EXISTS {SYSTEM}AmiPiDirect-backup
+  If NOT EXISTS {SYSTEM}AmiPiDirect-backup/ToolsComplete
+    Echo "Previous backup found. Archive and rename it before installing."
+    Quit 20
+  EndIf
+Else
+  MakeDir {SYSTEM}AmiPiDirect-backup
+  Copy {SYSTEM}S/Network-Startup {SYSTEM}AmiPiDirect-backup/ CLONE QUIET
+  If EXISTS {SYSTEM}Utilities/PiMon
+    Copy {SYSTEM}Utilities/PiMon {SYSTEM}AmiPiDirect-backup/ CLONE QUIET
+  EndIf
+  If EXISTS {SYSTEM}Utilities/PiNet
+    Copy {SYSTEM}Utilities/PiNet {SYSTEM}AmiPiDirect-backup/ CLONE QUIET
+  EndIf
+  If EXISTS {SYSTEM}C/PiMon
+    Copy {SYSTEM}C/PiMon {SYSTEM}AmiPiDirect-backup/C-PiMon CLONE QUIET
+  EndIf
+  If EXISTS {SYSTEM}Utilities/AmiPiHDD
+    Copy {SYSTEM}Utilities/AmiPiHDD {SYSTEM}AmiPiDirect-backup/ CLONE QUIET
+  EndIf
+  Echo "First installation backup" >{SYSTEM}AmiPiDirect-backup/ToolsComplete
+EndIf
+Copy AmiPiHDD {SYSTEM}Utilities/ QUIET
+If NOT EXISTS {SYSTEM}Utilities/AmiPiHDD.info
+  If EXISTS {SYSTEM}Utilities/ShowConfig.info
+    Copy {SYSTEM}Utilities/ShowConfig.info {SYSTEM}Utilities/AmiPiHDD.info QUIET
+  EndIf
+EndIf
+Copy PiMon {SYSTEM}Utilities/ QUIET
+Copy PiMon {SYSTEM}C/ QUIET
+Copy PiNet {SYSTEM}Utilities/ QUIET
+; Preserve each previous icon even when upgrading an existing Tools backup.
+If EXISTS {SYSTEM}Utilities/PiMon.info
+  If NOT EXISTS {SYSTEM}AmiPiDirect-backup/PiMon-original.info
+    Copy {SYSTEM}Utilities/PiMon.info {SYSTEM}AmiPiDirect-backup/PiMon-original.info CLONE QUIET
+  EndIf
+EndIf
+Copy PiMon.info {SYSTEM}Utilities/ QUIET
+If EXISTS {SYSTEM}Utilities/PiNet.info
+  If NOT EXISTS {SYSTEM}AmiPiDirect-backup/PiNet-original.info
+    Copy {SYSTEM}Utilities/PiNet.info {SYSTEM}AmiPiDirect-backup/PiNet-original.info CLONE QUIET
+  EndIf
+EndIf
+Copy PiNet.info {SYSTEM}Utilities/ QUIET
+; PiNet WATCH stays in the background: fixed TCP/IP values and the clock from a time server
+Search >NIL: {SYSTEM}S/Network-Startup "PiNet WATCH"
+If WARN
+  Echo "" >>{SYSTEM}S/Network-Startup
+  Echo "Run >NIL: SYS:Utilities/PiNet WATCH" >>{SYSTEM}S/Network-Startup
+  Echo "Added PiNet WATCH to S/Network-Startup."
+EndIf
+Echo "AmiPiHDD, PiMon and PiNet installed. PiNet WATCH runs the new version after the next restart."

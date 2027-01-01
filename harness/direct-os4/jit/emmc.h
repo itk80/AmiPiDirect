@@ -1,6 +1,26 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 #include <stdint.h>
+/* Bit 31 is reserved for the boot volume. Card Maker aligns to whole MiB. */
+static inline int direct_area(unsigned start,unsigned length){
+    return start==262144u && length>4096 && length<0x80000000u && !(length&2047u);
+}
+static inline unsigned direct_le32(const uint8_t *p){
+    return p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16)|((unsigned)p[3]<<24);
+}
+/* Reject overlapping slices before enabling writes, even for custom sizes. */
+static inline int direct_mbr(const uint8_t *b,uint64_t total,unsigned length){
+    if(!direct_area(262144,length) || total<262144u+length ||
+       b[510]!=85 || b[511]!=170 || b[450]!=12 || direct_le32(b+454)!=2048 ||
+       direct_le32(b+458)!=258048 || b[466]!=0x76 ||
+       direct_le32(b+470)!=262144 || direct_le32(b+474)!=length)return 0;
+    for(unsigned i=478;i<510;i+=16){
+        if(!b[i+4])continue;
+        unsigned start=direct_le32(b+i+8),count=direct_le32(b+i+12);
+        if(!count || start<262144u+length || start>=total || count>total-start)return 0;
+    }
+    return 1;
+}
 static inline unsigned valid_rdb(const uint8_t *p){
     if(p[0]!='R'||p[1]!='D'||p[2]!='S'||p[3]!='K')return 0;
     unsigned n=0,sum=0;

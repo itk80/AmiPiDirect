@@ -4,7 +4,7 @@
  */
 #pragma once
 #include "board.h"
-#if !defined(D18) || !defined(D22) || D20 != 1584
+#if !defined(D18) || (!defined(D22) && !defined(CM4_RUN)) || D20 != 1584
 #error BCM2711 Direct requires the four-core 1584 MiB profile
 #endif
 static struct board2711 boot_board;

@@ -10,24 +10,6 @@
 #ifndef _CONFIG_H
 #define _CONFIG_H
 
-#define CACHE_SET_COUNT         128
-#define CACHE_WAY_COUNT         8
-
-#define ARM_FEATURE_HAS_DIV     1
-#define ARM_FEATURE_HAS_BITFLD  1
-#define ARM_FEATURE_HAS_BITCNT  1
-#define ARM_FEATURE_HAS_SWP     1
-#define ARM_FEATURE_HAS_VDIV    1
-#define ARM_FEATURE_HAS_SQRT    1
-
-#ifndef SET_FEATURES_AT_RUNTIME
-#define SET_FEATURES_AT_RUNTIME 1
-#endif
-
-#ifndef SET_OPTIONS_AT_RUNTIME
-#define SET_OPTIONS_AT_RUNTIME  0
-#endif
-
 /* Set 1 to propagate SO bit from XER to CRn */
 #ifndef PPC_SO_PROPAGATION
 #define PPC_SO_PROPAGATION      0
@@ -52,18 +34,11 @@
 #ifndef PPC_NAN_PROPAGATION
 #define PPC_NAN_PROPAGATION     0
 #endif
-
 // Stage 1 68k hypercalls use the system-mode guest MMU. Disabled builds keep the original JIT path.
 #ifndef PPC_M68K_HCALL
 #define PPC_M68K_HCALL          0
 #endif
 
-/*
-    Set 1 for 603e system mode: reset from a raw ROM image at 0xfff00000, full MSR, exception vectors selected by
-    MSR[IP], illegal instructions raise a program exception. The WarpOS-like built-in ROM is not used then.
-*/
-/* 1: the PowerPC engine of src/ppc runs the guest instead of the translator of Emu68. System mode only.
-   Set by the CMake option of the same name, which also adds the engine's files. */
 #ifndef PPC_ENGINE_OWN
 #define PPC_ENGINE_OWN 0
 #endif
@@ -363,11 +338,6 @@
 #define USER_HOST_TRACE         0
 #endif
 #define USER_HOST               (USER_HOST_MB > 0)
-
-#define EMU68_USE_LRU           1
-#define EMU68_LRU_WAY_COUNT     4
-#define EMU68_LRU_SET_COUNT     512
-
 // Experimental unit chaining; keep disabled until measured on hardware.
 #ifndef PPC_FAST_INDIRECT
 #define PPC_FAST_INDIRECT       0
@@ -377,52 +347,6 @@
 #define PPC_FAST_INDIRECT_STATS 0
 #endif
 // Preserve per-C-turn performance sampling and the non-system-mode exit contract.
-#define PPC_FAST_INDIRECT_ACTIVE (PPC_FAST_INDIRECT && PPC_SYSTEM_MODE && EMU68_USE_LRU && !PPC_PERF)
-
-#define EMU68_ARM_CACHE_SIZE    (4*1024*1024)
-#define EMU68_M68K_INSN_DEPTH   256
-#define EMU68_HOST_BIG_ENDIAN   1
-#define EMU68_HAS_SETEND        1
-#define EMU68_DEF_BRANCH_TAKEN  0
-#define EMU68_DEF_BRANCH_AUTO   1
-#define EMU68_DEF_BRANCH_AUTO_RANGE 256
-#define EMU68_INSN_COUNTER      1
-#define EMU68_MAX_LOOP_COUNT    8
-#define EMU68_BRANCH_INLINE_DISTANCE 8191
-#define EMU68_USE_RETURN_STACK  1
-#define EMU68_WEAK_CFLUSH       1
-#define EMU68_WEAK_CFLUSH_LIMIT 500
-
-#define EMU68_WEAK_CFLUSH_SLOW  0
-#define EMU68_PC_REG_HISTORY    0
-#define EMU68_CCR_SCAN_DEPTH    20
-#define EMU68_CCR_BREAK_AT_UNIT_END 1
-
-#define EMU68_HASHSIZE          65536
-#define EMU68_HASHMASK          (EMU68_HASHSIZE - 1)
-#define EMU68_HASHSHIFT         2
-
-#ifdef PISTORM_ANY_MODEL
-
-/* Speed for bitbang RS232... */
-#define PISTORM_BITBANG_SPEED   921600
+#define PPC_FAST_INDIRECT_ACTIVE (PPC_FAST_INDIRECT && PPC_SYSTEM_MODE && !PPC_PERF)
 
 #endif
-
-#ifndef VERSION_STRING_DATE
-#define VERSION_STRING_DATE ""
-#endif
-
-/* 2 MB pages of the emulator itself: image plus heap. The V3D backend keeps a 32 MB arena and a 4 MB page table on the heap. */
-#if PPC_BOARD /* both 3D backends: the software one needs depth, stencil and texture pools as well */
-#define KERNEL_SYS_PAGES        40
-#else
-#define KERNEL_SYS_PAGES        16
-#endif
-#define KERNEL_JIT_PAGES        32
-#define KERNEL_RSRVD_PAGES      (KERNEL_SYS_PAGES)
-
-#define EMU68_LOG_FETCHES       0
-#define EMU68_LOG_USES          0
-
-#endif /* _CONFIG_H */

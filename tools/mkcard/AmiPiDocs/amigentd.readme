@@ -1,0 +1,36 @@
+AmiPi Direct - amigentd
+=======================
+
+Allow remote assistance on a trusted network
+This service lets another computer run commands on your Amiga. Start it
+only when needed on a trusted local network. Never forward port 6801 to
+the Internet.
+
+1. Find the Amiga's address
+In PiNet, check whether Ethernet or Wi-Fi is active. Note the IPv4 address
+of that connection. If no address is shown, check the router's DHCP
+leases. The computer running the Amigent client must be able to reach the
+Amiga.
+
+2. Start the service once
+Open AmiPi Apps and double-click amigentd. Confirm only when you are ready
+for a remote connection. Alternatively, use the following Shell command.
+Choose one method to avoid starting two copies.
+    Run >NIL: SYS:Utilities/amigentd NODEBUG
+
+3. Check the connection
+In the Amigent client on the other computer, use the Amiga's IP address
+and TCP port 6801. Send the command Version. The reply should show the
+system version. Test file transfers with a small file in RAM:. Keep a
+permanent copy elsewhere.
+
+If the client gets no reply
+Check the address again after a restart or a switch to Wi-Fi. A successful
+ping only confirms that the computer responds. It does not confirm that
+the service is running. Check for network isolation before changing router
+settings.
+
+End the session
+Close the client connections. Disconnecting a client leaves the server
+running. Save your work and restart to end a manually started service. The
+AmiPi Apps launcher does not add it to startup.

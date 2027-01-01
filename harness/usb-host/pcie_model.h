@@ -6,6 +6,7 @@
 struct PciModel {
     uint32_t reg[0xa000/4];
     uint64_t now;
+    uint32_t expected_bar;
     unsigned writes, notifications, link_down, wrong_device, mailbox_fail, clock_stopped;
 };
 static uint32_t readReg(void* c, unsigned r)
@@ -30,7 +31,7 @@ static int mailbox(void* c, void* buffer, unsigned n, uint64_t physical)
 {
     struct PciModel* m=c; uint8_t* b=buffer;
     assert(n==28 && physical==0x1000 && !(m->reg[0x9210/4]&3));
-    assert(!(m->reg[0x8004/4]&4) && m->reg[0x8010/4]==0xf8000004);
+    assert(!(m->reg[0x8004/4]&4) && m->reg[0x8010/4]==(m->expected_bar ? m->expected_bar : 0xf8000004));
     assert(m->now>=100400 && usbLe32(b)==28 && !usbLe32(b+4));
     assert(usbLe32(b+8)==0x30058 && usbLe32(b+12)==4 && !usbLe32(b+16));
     assert(usbLe32(b+20)==0x100000 && !usbLe32(b+24));

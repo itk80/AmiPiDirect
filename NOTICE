@@ -24,3 +24,36 @@ Raspberry Pi device tree and license files are fetched separately from
 https://github.com/raspberrypi/firmware. Revisions and digests are recorded in
 tools/mkcard/firmware-pins.json. No operating system, proprietary SDK or ROM
 is included. AmigaOS belongs to its respective rights holders.
+
+For the Raspberry Pi 4B SDIO driver see Hardware/wifi/PROVENANCE.md
+and Hardware/wifi/upstream/README (WiFiPi.device and AmigaPPC, MPL-2.0).
+Radio files come from RPi-Distro/firmware-nonfree at the revision in
+firmware-pins.json. The builder copies CYPRESS-COPYRIGHT.txt to the boot
+partition together with the combined Mesa and radio image.
+
+Distribution notes for 0.1.0
+
+The Raspberry Pi boot files and radio files are cached in the desktop
+builders. Use the Broadcom firmware only with the permitted Raspberry Pi
+hardware and the Cypress firmware only with the intended Cypress devices.
+See LICENCE.broadcom, COPYING.linux and CYPRESS-COPYRIGHT.txt. Device tree
+sources correspond to the Raspberry Pi Linux revision recorded in
+https://github.com/raspberrypi/firmware/blob/511dd35ba1fa3e263b3a142e489200ea8d513fed/extra/git_hash
+
+AmiPiPlay starts a separate PUAE executable under GPL version 2. See
+Emulator/COPYING, Emulator/README.md and Emulator/PUAE-source.tar.gz for
+the source, changes and build recipe. The desktop builders carry the same
+source archive. Amigent is covered by tools/migrate/amigentd-MIT.txt.
+Figtree is distributed under the SIL Open Font License. See
+harness/amipi-core/bootui/figtree-OFL.txt.
+
+The combined desktop builder includes amitools 0.10.0 (GPL-2.0-or-later).
+For that combination use GPL version 2 with the secondary-licence option
+in MPL 2.0 section 3.3 for applicable MPL files. The separate MPL files
+remain available under MPL 2.0. This does not relicense separate programs
+or payload files. See the builder-sources.zip release asset for the
+amitools Python source and notices for Python, PyInstaller (including
+its bootloader exception), pyfatfs, PyFilesystem and supporting packages.
+The corresponding Maker and migrator sources are tools/mkcard and
+tools/migrate at this release tag. See scripts/desktop-kit.sh and
+scripts/desktop-wine.Dockerfile for the packaging procedure.

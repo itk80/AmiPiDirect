@@ -159,3 +159,56 @@ static int pi5_eth_init(void)
     return 1;
 }
 
+
+#if defined(D19) || defined(HW_MODEL)
+/* Pi 5 B only. RP1 bank 1 pin 4 = ETH_RST_N. The SD bootloader may
+ * leave the PHY in reset. Use atomic RIO aliases, never touch bank 0
+ * (PiStorm). Sequence from AmiPi603 start.c, PWM from support_bcm2712.c
+ * and fan_rp1.h, fork/emu68-pi5, MPL-2.0. */
+static bool pi5b;
+#ifdef P2_RP1
+bool use_rp1_usb(void){return pi5b;}
+#endif
+static void p1_phy_reset(void){
+    uintptr_t rio=BCM2712_RP1_SYS_RIO0_VA+0x4000;
+    wr32le(rio+0x3000,16);
+    wr32le(BCM2712_RP1_PADS_BANK0_VA+0x4014,0x50);
+    wr32le(BCM2712_RP1_IO_BANK0_VA+0x4024,5);
+    wr32le(rio+0x2004,16);
+    fence();
+    bcm2712_udelay(10000);
+    wr32le(rio+0x2000,16);
+    fence();
+    bcm2712_udelay(20000);
+}
+static int p1_eth(void){
+    if(!pi5b)return pi5_eth_init();
+    p1_phy_reset();
+    for(unsigned i=0;i<3;i++){
+        phy_addr=1;
+        if(pi5_eth_init())return 1;
+        if(stage!=4 || i==2)break;
+        bcm2712_udelay(20000);
+    }
+    return 0;
+}
+static void p1_fan(unsigned mc){
+    static unsigned last;
+    unsigned pct=!mc || mc>=70000 ? 100 : mc<=45000 ? 40 : 40+(mc-45000)*60/25000;
+    if(!pi5b || last==pct)return;
+    uintptr_t pwm=BCM2712_RP1_PWM1_VA;
+    if(!last){
+        wr32le(BCM2712_RP1_CLOCKS_VA+0x88,1);
+        wr32le(BCM2712_RP1_CLOCKS_VA+0x8c,0);
+        wr32le(BCM2712_RP1_CLOCKS_VA+0x84,0x840);
+        wr32le(BCM2712_RP1_PADS_BANK0_VA+0x8030,0x54);
+        wr32le(BCM2712_RP1_IO_BANK0_VA+0x805c,0);
+        wr32le(pwm+0x44,0x109);
+        wr32le(pwm+0x48,2078);
+    }
+    wr32le(pwm+0x50,(2078*pct+50)/100);
+    wr32le(pwm,rd32le(pwm)|0x80000008u);
+    fence();
+    last=pct;
+}
+#endif

@@ -17,6 +17,68 @@
       "revision": "dcca4969e53d2a25e688f0f228a09486786d54c0",
       "path": "boot/bcm2712-rpi-cm5-cm5io.dtb",
       "sha256": "b297f9516345eb4eb22d22f4c364fcb3705970f28b6d87875583dadf37fbb3ac"
+    },
+    "start4.elf": {
+      "repository": "raspberrypi/firmware",
+      "revision": "511dd35ba1fa3e263b3a142e489200ea8d513fed",
+      "path": "boot/start4.elf",
+      "sha256": "61d198caf99fdf3b82467dc7b5319a6bae1a99fe22c94fdafaa86711490a0c23"
+    },
+    "fixup4.dat": {
+      "repository": "raspberrypi/firmware",
+      "revision": "511dd35ba1fa3e263b3a142e489200ea8d513fed",
+      "path": "boot/fixup4.dat",
+      "sha256": "304b53a7a5a7129531b2674b0fd55240086c5bbd276ff029c63cd68fcf28c0e1"
+    },
+    "bcm2711-rpi-4-b.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "9d64ff8924383723ba32cd91c079ab0622be3549",
+      "path": "boot/bcm2711-rpi-4-b.dtb",
+      "sha256": "4bc9dd6182025add23a750b18ff748e46d4e939434530e8057c6bfa1ce6f1c16"
+    },
+    "bcm2712-rpi-5-b.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "dcca4969e53d2a25e688f0f228a09486786d54c0",
+      "path": "boot/bcm2712-rpi-5-b.dtb",
+      "sha256": "03ce4742452ad52e3e8ec2259a0c705b496970e2b75e6e0b4e5446475ea1b926"
+    },
+    "bcm2712d0-rpi-5-b.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "dcca4969e53d2a25e688f0f228a09486786d54c0",
+      "path": "boot/bcm2712d0-rpi-5-b.dtb",
+      "sha256": "d01e2104a8b747e99e310bfb22aeac8100e3b98df29951b296b5cdc2e95afb53"
+    },
+    "bcm2711-rpi-cm4.dtb": {
+      "repository": "raspberrypi/firmware",
+      "revision": "9e4cd2592a1012a79b70e1abe6ed71953c4a0c37",
+      "path": "boot/bcm2711-rpi-cm4.dtb",
+      "sha256": "e573c4641a5624e46b6aa29fac283ac1864be86ae9f9974c306256e85ddb3897"
+    }
+  },
+  "wifi": {
+    "cyfmac43455-sdio.bin": {
+      "repository": "RPi-Distro/firmware-nonfree",
+      "revision": "3db4164cfd89e6d9afb7ebc87607b792651512df",
+      "path": "debian/config/brcm80211/cypress/cyfmac43455-sdio-standard.bin",
+      "sha256": "d408faa9d0d5b1a2f9912dcea53ab0be48217288e398406d117f0edafe7c3edd"
+    },
+    "cyfmac43455-sdio.clm_blob": {
+      "repository": "RPi-Distro/firmware-nonfree",
+      "revision": "3db4164cfd89e6d9afb7ebc87607b792651512df",
+      "path": "debian/config/brcm80211/cypress/cyfmac43455-sdio.clm_blob",
+      "sha256": "9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1"
+    },
+    "brcmfmac43455-sdio.txt": {
+      "repository": "RPi-Distro/firmware-nonfree",
+      "revision": "3db4164cfd89e6d9afb7ebc87607b792651512df",
+      "path": "debian/config/brcm80211/brcm/brcmfmac43455-sdio.txt",
+      "sha256": "ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d"
+    },
+    "CYPRESS-COPYRIGHT.txt": {
+      "repository": "RPi-Distro/firmware-nonfree",
+      "revision": "3db4164cfd89e6d9afb7ebc87607b792651512df",
+      "path": "debian/copyright",
+      "sha256": "8eac53f5b6f873de238ba57c46edffdd62c9a283d5995140f96fdd51d3145dc6"
     }
   }
 }

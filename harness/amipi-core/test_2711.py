@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-elf, image, dtb = sys.argv[1:]
+elf, image, dtb, *net = sys.argv[1:]
 EXPECTED = """AMIPI D14 EL1
 AMIPI D14 EL1
 EL 00000002
@@ -14,7 +14,12 @@ MIDR 410FD083
 CPU 80000000
 ACT 00000000
 FB 3C100000
-FB E 3C196000
+FB E 3C4F4800
+FB STATUS 80000000
+WIDTH 00000780
+HEIGHT 00000438
+DEPTH 00000010
+PITCH 00000F00
 DTB 08000000
 RES 00000000
 LEN 00001000
@@ -25,6 +30,13 @@ MMU OK
 TIMER OK
 D14 PASS
 """
+if net: # QEMU has no GENET and takes it out of the tree
+    EXPECTED = EXPECTED.replace("D14 PASS\n", "D14.2 NET\nNO GENET\n")
+if net == ["sd"]:
+    # QEMU does not expose a safe high bank. Refuse before touching EMMC2.
+    EXPECTED = EXPECTED.replace("D14.2 NET", "RAM MAP BLOCK\nD14.2 NET")
+    symbols = subprocess.check_output(["aarch64-linux-gnu-nm",elf],text=True)
+    assert " direct_emmc_write" not in symbols and " loader34" in symbols
 code = subprocess.run(["aarch64-linux-gnu-objdump", "-d", "--no-show-raw-insn", elf],
                       check=True, capture_output=True, text=True).stdout
 late = re.findall(r"\t((?:ldapr|ldapur|stlur|ldadd|ldclr|ldeor|ldset|swp|cas|pac|aut|retaa|sqrdml)\w*)", code)
@@ -37,4 +49,4 @@ with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, te
     finally:
         proc.kill()
 assert got.replace("\r", "") == EXPECTED, got
-print("PASS BCM2711 first stage on QEMU raspi4b, ARMv8.0 code only")
+print("PASS BCM2711", "network stage" if net else "first stage", "on QEMU raspi4b, ARMv8.0 code only")

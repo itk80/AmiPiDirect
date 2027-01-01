@@ -43,7 +43,24 @@ static unsigned scan_rows(struct Video *v,volatile uint8_t *base,unsigned width,
                 if(n>left)n=left;
                 const word *from=(const word*)pixel(v,src);
                 volatile word *to=(volatile word*)d;
+#if defined(CM4_RUN) && defined(__aarch64__) && !defined(__AARCH64EB__)
+                /* The five-instruction loop on the A72 display core is
+                 * sensitive to alignment. n is positive and divisible by 8. */
+                uintptr_t cursor=(uintptr_t)from,limit=cursor+n;
+                uintptr_t delta=(uintptr_t)to-cursor;
+                uint64_t value;
+                __asm__ volatile(
+                    ".p2align 5\n"
+                    "1: ldr %1,[%0]\n\t"
+                    "str %1,[%2,%0]\n\t"
+                    "add %0,%0,#8\n\t"
+                    "cmp %0,%3\n\t"
+                    "b.ne 1b"
+                    : "+&r"(cursor),"=&r"(value)
+                    : "r"(delta),"r"(limit) : "cc","memory");
+#else
                 for(unsigned j=0;j<n/8;j++)to[j]=from[j];
+#endif
                 d+=n;src+=n;left-=n;
             }
             y++;

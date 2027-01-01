@@ -118,7 +118,7 @@ struct ppc_block *pb_add(uint32_t pc, uint32_t bytes, a64 *code)
     COUNT(count.translated++);
     COUNT(count.again += made[hash_of(pc)] == pc + 1);
     COUNT(made[hash_of(pc)] = pc + 1);
-    b->pc = pc; b->bytes = bytes; b->code = code; b->in = 0; b->starts = 0; b->words = 0;
+    b->pc = pc; b->bytes = bytes; b->code = code; b->in = 0; b->starts = 0; b->words = 0; b->loop = b->copies = 0;
     b->hnext = hash[hash_of(pc)]; hash[hash_of(pc)] = b;
     b->pnext = pages[page_of(pc)]; pages[page_of(pc)] = b;
     return b;

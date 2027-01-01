@@ -6,9 +6,6 @@
 
 /*
     The 603e around the own engine (ppc.h): its whole state and the functions of the MMU and of the bridge.
-    With PPC_ENGINE_OWN this takes the place of include/PPC.h, the header of the translator that came with
-    Emu68; nothing of that translator is compiled then. The names are those the MMU, the bridge and the board
-    model use, so the same files serve both engines.
 */
 
 #ifndef PPC_MACHINE_H
@@ -36,7 +33,7 @@
 #error "PPC_M68K_HCALL, PPC_FAST_INDIRECT, PPC_BRIDGE_LOOP_POLL, PPC_BRIDGE_INLINE, PPC_IRQ_TIMING and PPC_PERF belong to the old translator"
 #endif
 
-namespace Emu68::PPC {
+namespace AmiPi::PPC {
 
 /* The engine's own bytes lie in front of this; up to DSISR the order is that of struct ppc_state (glue.cpp checks it) */
 enum { PPC_OWN_PRIVATE = 96 };
@@ -126,6 +123,6 @@ void PPCBridgeHalt(struct PPCState *ctx);
 void PPCBridgeWatch(struct PPCState *ctx, uint32_t pc);
 void PPCBridgeWatchVector(struct PPCState *ctx, uint32_t vector);
 
-} // Emu68::PPC
+} // AmiPi::PPC
 
 #endif

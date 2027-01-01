@@ -3,9 +3,12 @@
  * Only for the BCM2712 boot profile (root cells 2 + 2). */
 #pragma once
 #include <stdint.h>
-#ifdef D22
+#if defined(D22) || defined(CM4_MESA)
 #define LOW_START 0x00400000
 #define HIGH_LIMIT 0x7f800000
+#elif defined(CM4_RUN)
+#define LOW_START 0x00400000
+#define HIGH_LIMIT 0x7c200000
 #else
 #define LOW_START 0x04000000
 #define HIGH_LIMIT 0x7c200000

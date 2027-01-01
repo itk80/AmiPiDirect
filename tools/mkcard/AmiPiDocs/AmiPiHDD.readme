@@ -1,0 +1,37 @@
+AmiPi Direct - AmiPiHDD
+=======================
+
+Add a partition and protect existing data
+Make a full backup of the storage device before changing its layout. If
+several disks have similar capacities, identify the device name and unit
+number. Stop if you cannot identify the intended disk.
+
+1. Check the disk layout
+Open AmiPiHDD in AmiPi Apps. Select the disk under Disk and compare its
+capacity and partition list with your records. Click Save table... and
+store the table on another device. This copy records the partition layout.
+You still need a separate backup of your files.
+
+2. Choose the correct operation
+Add... creates a partition in unallocated space inside the selected disk.
+New disk from free space uses space on the card outside existing disks. If
+you see "The card has no free space outside its disks", check for
+unallocated space inside the disk instead. Free space for files on DH0
+cannot be used directly for a new partition.
+
+3. Review the proposed layout
+Click Add... and choose an unused device name, size and filesystem. Leave
+booting disabled for a data partition. Compare the old and new lists. Stop
+if an existing partition has changed size or filesystem. Do not approve a
+warning about losing files on a partition you need.
+
+4. Write the table and check mounting
+Click Write changes. Read the summary before confirming with Write. Wait
+for the operation to finish, then restart. In Shell, enter Info. If the
+partition is still missing, check its unit number and name. Do not create
+a second partition in its place.
+
+5. Format the new partition
+Format... erases data. Use it only on the new, empty partition after
+verifying its name and size. Give the volume a unique name. Create a small
+test file and check that you can read it after restarting.

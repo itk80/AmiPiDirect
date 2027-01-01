@@ -14,6 +14,12 @@
  * transfers, no hub interrupt endpoint (the port status is asked for ten times a second instead).
  */
 #include "usb_dwc2.h"
+#ifdef DIRECT_W4
+#include "../../harness/whdload/w4/pad.h"
+#include "../../harness/whdload/w4/media.h"
+static struct W4Pad pads4[USB_PORTS];
+static unsigned padlen4[USB_PORTS];
+#endif
 
 enum {
     GAHBCFG = 0x008, GUSBCFG = 0x00c, GRSTCTL = 0x010, GINTSTS = 0x014, GINTMSK = 0x018, GRXFSIZ = 0x024,
@@ -301,6 +307,12 @@ int usbDwc2ClearHalt(struct UsbHost* h, struct UsbDevice* d, unsigned endpoint)
 int usbDwc2HidNext(struct UsbHost* h, unsigned* record, unsigned* protocol, uint8_t* report, unsigned* bytes)
 {
     if (h->failed || !h->running) { return USB_IO; }
+#ifdef DIRECT_W4
+    unsigned keys4=0;
+    for(unsigned j=0;j<USB_PORTS;j++)if(h->device[j].connected && pads4[j].bits)
+        keys4|=pads4[j].value|(pads4[j].button[2]?0x8000:0);
+    mput(&((struct Media4*)PLAY_PA)->usbpad,keys4);
+#endif
     for (unsigned i = 0; i < USB_PORTS; i++) {
         struct UsbDevice* d = &h->device[i];
         struct dev* v = &dw.dev[i];
@@ -322,6 +334,12 @@ int usbDwc2HidNext(struct UsbHost* h, unsigned* record, unsigned* protocol, uint
             if (!n) { continue; }
             dw.count[1]++;
             h->io.acquire(h->io.context, d->report[k], sizeof(d->report[k]));
+#ifdef DIRECT_W4
+            if(d->hid[k].protocol==3){
+                pad_report(pads4+i,d->report[k],n);
+                continue;
+            }
+#endif
             usbCopy(report, d->report[k], n);
             *record = i; *protocol = d->hid[k].protocol; *bytes = n;
             return USB_OK;
@@ -339,6 +357,9 @@ static int configure(struct UsbHost* h, unsigned record)
     struct dev* v = &dw.dev[record];
     uint8_t b[512], hid_interface[2] = {0, 0}, hid_interval[2] = {0, 0};
     unsigned n, kind = 0, hub = 0, hids = 0;
+#ifdef DIRECT_W4
+    pads4[record]=(struct W4Pad){0};padlen4[record]=0;
+#endif
     v->address = 0; v->packet0 = v->speed == HIGH ? 64 : 8;
     v->toggle[0] = v->toggle[1] = PID_DATA0;
     d->speed = v->speed == HIGH ? 3 : v->speed == FULL ? 1 : 2;   /* as the xHCI host numbers them */
@@ -380,6 +401,13 @@ static int configure(struct UsbHost* h, unsigned record)
             else if (b[at + 5] == 3 && b[at + 6] == 1 && (b[at + 7] == 1 || b[at + 7] == 2) && !b[at + 3] && hids < 2) {
                 kind = 2; d->hid[hids].protocol = b[at + 7]; hid_interface[hids] = b[at + 2];
             }
+#ifdef DIRECT_W4
+            else if(!hids && !b[at+3] && b[at+5]==3 && !b[at+6] && !b[at+7]){
+                kind=2;d->hid[0].protocol=3;hid_interface[0]=b[at+2];
+            }
+        } else if(kind==2 && b[at+1]==0x21 && b[at]>=9 && b[at+6]==0x22 && !hids){
+            padlen4[record]=usbLe16(b+at+7);
+#endif
         } else if (b[at + 1] == 5 && b[at] >= 7 && kind == 1 && (b[at + 3] & 3) == 2) {
             const unsigned size = usbLe16(b + at + 4) & 0x7ff;
             if (b[at + 2] & 0x80) { if (!d->ep_in) { d->ep_in = b[at + 2]; d->packet_in = size; } }
@@ -417,6 +445,18 @@ static int configure(struct UsbHost* h, unsigned record)
     } else if (hids) {
         for (unsigned k = 0; k < hids; k++) {
             s->step = USB_ENUM_HID;
+#ifdef DIRECT_W4
+            if(d->hid[k].protocol==3){
+                unsigned bytes=padlen4[record];
+                if(!bytes || bytes>sizeof b || control(h,v,0x81,6,0x2200,hid_interface[k],b,bytes,&n)
+                   || n!=bytes || !pad_desc(pads4+record,b,n)){
+                    pads4[record]=(struct W4Pad){0};
+                    if(hids==1)return USB_UNSUPPORTED;
+                    d->hid[k]=d->hid[1];hid_interface[k]=hid_interface[1];hid_interval[k]=hid_interval[1];
+                    hids--;k--;continue;
+                }
+            }else
+#endif
             r = control(h, v, 0x21, 0x0b, 0, hid_interface[k], 0, 0, &n);   /* SET_PROTOCOL: boot */
             if (r && r != USB_STALL) { return r; }
             r = control(h, v, 0x21, 0x0a, 0, hid_interface[k], 0, 0, &n);   /* SET_IDLE 0: a report only on a change */

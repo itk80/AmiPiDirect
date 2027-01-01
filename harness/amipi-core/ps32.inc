@@ -168,6 +168,11 @@ static bool stage_ps(void *ctx,enum rp_stage s){
 #include "d38/video.h"
 #endif
 #endif
+#ifdef DIRECT_W4
+static inline bool play_joy_read(unsigned word,bool model){
+    return !model && (word&0xf0ffffff)==0xc0dff00c;
+}
+#endif
 static bool send_ps(void *ctx,const unsigned *words,unsigned count){
     (void)ctx;
 #ifdef D16
@@ -231,7 +236,11 @@ static bool send_ps(void *ctx,const unsigned *words,unsigned count){
             if(simulated)return false;
             break;
 #endif
-        default:return false;
+        default:
+#if defined(D16) && defined(DIRECT_W4)
+            if(play_joy_read(w,simulated))break;
+#endif
+            return false;
         }
 #else
         return false;

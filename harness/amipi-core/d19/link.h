@@ -6,10 +6,16 @@
 enum { FRAME_SIZE=1514, FRAME_COUNT=64 };
 struct Frame {uint8_t hi,lo,data[FRAME_SIZE];};
 struct Fifo {uint8_t head,tail;struct Frame frames[FRAME_COUNT];};
+#ifdef DIRECT_WIFI
+#include "../../../Hardware/wifi/direct.h"
+#endif
 struct DirectNet {
     uint8_t mac[6],link,ready,enabled,has_ip;
     uint32_t mon[8];
     struct Fifo tx,rx;
+#ifdef DIRECT_WIFI
+    struct RadioBox radio;
+#endif
 #ifdef D22
     uint32_t wakes;
 #endif

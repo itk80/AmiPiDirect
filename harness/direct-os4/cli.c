@@ -8,6 +8,7 @@
 #include <interfaces/intuition.h>
 #include <intuition/screens.h>
 #include <interfaces/graphics.h>
+#include <interfaces/wb.h>
 
 #define PORT ((volatile ULONG *)0x00f700e0)
 static void send(const char *s)
@@ -30,6 +31,13 @@ static void screen(struct ExecIFace *e)
             send("WB screen "); number(s->Width); send("x"); number(s->Height);
             send(" flags "); number(s->Flags); send("\n");
             send("Mouse "); number((UWORD)s->MouseX); send(" "); number((UWORD)s->MouseY); send("\n");
+            ULONG lock=i->LockIBase(i,0);
+            for (struct Window *w=s->FirstWindow;w;w=w->NextWindow) {
+                if (!w->Title) continue;
+                send("BOX "); number((UWORD)w->LeftEdge); send(" "); number((UWORD)w->TopEdge); send(" "); number(w->Width); send(" "); number(w->Height); send(" "); number(w->BorderTop); send("\n");
+                send("WINDOW "); send((const char *)w->Title); send("\n");
+            }
+            i->UnlockIBase(i,lock);
             struct BitMap *bm=s->RastPort.BitMap;
             if (bm && bm->Depth<=8) {
                 send("PLANES "); number(bm->BytesPerRow);
@@ -55,6 +63,18 @@ static void screen(struct ExecIFace *e)
 }
 static void command(struct DOSIFace *d,const char *line)
 {
+    if (*line=='@') {
+        BPTR input=d->Open(d,"NIL:",MODE_OLDFILE);
+        BPTR output=d->Open(d,"NIL:",MODE_NEWFILE);
+        struct TagItem tags[]={{SYS_Asynch,TRUE},{SYS_Input,input},{SYS_Output,output},{TAG_DONE,0}};
+        LONG rc=input && output ? d->SystemTagList(d,line+1,tags) : -1;
+        if(rc<0){
+            if(input)d->Close(d,input);
+            if(output)d->Close(d,output);
+        }
+        send("RC=");number(rc);send("\n");
+        return;
+    }
     BPTR out=d->Open(d,"RAM:DirectOutput",MODE_NEWFILE);
     BPTR in=d->Open(d,"NIL:",MODE_OLDFILE);
     if (out && in) {
@@ -73,6 +93,7 @@ static void command(struct DOSIFace *d,const char *line)
     if (out) d->Close(d,out);
     if (in) d->Close(d,in);
 }
+#include "tasks.inc"
 int _start(char *args, int len,struct ExecBase *sys)
 {
     struct ExecIFace *e=(void *)sys->MainInterface;
@@ -94,7 +115,15 @@ int _start(char *args, int len,struct ExecBase *sys)
             line[n]=0;
             if (n==1 && *line=='!') break;
             if (n==1 && *line=='?') screen(e);
-            else if (n) command(d,line);
+            else if (n==1 && *line=='%') traces(sys,e,d);
+            else if (n && *line=='#') {
+                struct Library *wb=e->OpenLibrary(e,"workbench.library",50);
+                struct WorkbenchIFace *w=wb?(void*)e->GetInterface(e,wb,"main",1,0):0;
+                struct TagItem tags[]={{TAG_DONE,0}};
+                send(w && w->OpenWorkbenchObjectA(w,line+1,tags)?"RC=0\n":"RC=20\n");
+                if(w)e->DropInterface(e,(struct Interface*)w);
+                if(wb)e->CloseLibrary(e,wb);
+            } else if (n) command(d,line);
         }
         e->DropInterface(e,(struct Interface *)d);
     }
