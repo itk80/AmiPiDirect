@@ -12,7 +12,7 @@ Run **AmigaOS 4.1 Final Edition Classic** on an Amiga 1200 with a compatible PiS
 
 ## Downloads
 
-Sign in with a GitHub account that has access to this repository. Choose **one** builder. It includes the firmware, migration tools, drivers, desktop applications and emulator. You can build offline.
+Download directly from GitHub without signing in. Choose **one** builder. It includes the firmware, migration tools, drivers, desktop applications and emulator. You can build offline.
 
 | File | When to use it |
 | --- | --- |
@@ -64,7 +64,7 @@ Keep the original card untouched. Make a full image of the unmounted SD or eMMC 
 
 ## Updating
 
-Keep a full backup. [DirectUpdate](tools/mkcard/AmiPiDocs/DirectUpdate.readme) supports individual signed packages and separate firmware trials. Package verification requires AmiSSL 5.25 or newer. The online client cannot fetch private GitHub assets anonymously. This release is the installation baseline. Use a matching signed package when one is available. Do not import a Tools ZIP as an update.
+Keep a full backup. [DirectUpdate](tools/mkcard/AmiPiDocs/DirectUpdate.readme) supports individual signed packages and separate firmware trials. Package verification requires AmiSSL 5.25 or newer. This release is the installation baseline. Use a matching signed package when one is available. Do not import a Tools ZIP as an update.
 
 Firmware trials require compatible bootloader support. Test before committing. A frozen board may need a manual reset to return to the previous firmware. After commit, recovery is manual.
 
