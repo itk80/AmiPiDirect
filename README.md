@@ -2,7 +2,7 @@
 
 Run **AmigaOS 4.1 Final Edition Classic** on an Amiga 1200 with a compatible PiStorm32 and a Raspberry Pi. Build your own bootable image on a Mac or Windows PC. One SD/eMMC image contains the firmware for both Raspberry Pi families.
 
-[Download 0.1.0](https://github.com/itk80/AmiPiDirect/releases/tag/v0.1.0) · [Installation](docs/RC2-install.md) · [Migration](tools/migrate/README.md) · [Application guides](tools/mkcard/AmiPiDocs) · [Licences](NOTICE)
+[Download 0.1.0](https://github.com/itk80/AmiPiDirect/releases/tag/v0.1.0) · [Changelog](CHANGELOG.md) · [Installation](docs/RC2-install.md) · [Migration](tools/migrate/README.md) · [Application guides](tools/mkcard/AmiPiDocs) · [Licences](NOTICE)
 
 ## How AmiPi Direct works
 

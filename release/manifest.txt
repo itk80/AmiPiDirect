@@ -644,6 +644,7 @@ Apps/Install-AmiPiTools
 Apps/README.txt
 Apps/UpdateStatus
 Apps/build.sh
+CHANGELOG.md
 Emulator/COPYING
 Emulator/README.md
 docs/DirectUpdate-1.3.md
@@ -664,6 +665,7 @@ tests/migrate/test_native.py
 tests/migrate/test_play.py
 tests/migrate/test_trial_guard.py
 tests/mkcard/test_publish.py
+tools/migrate/MIGRACJA.md
 tools/migrate/README.md
 tools/migrate/backup.py
 tools/migrate/direct.py
