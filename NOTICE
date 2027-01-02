@@ -9,8 +9,15 @@ WRITE(6) work by dcutugno, AmiPi603 PR #9.
 Parts derive from Michal Schulz's Emu68 and contributors, including the
 BCM2712 port. See licenses/Emu68-AUTHORS, individual source headers and
 https://github.com/michalsc/Emu68. See licenses/AROS-APL-1.1.txt for AROS
-components. PiStorm PS32 FPGA firmware is covered by licenses/PiStorm-MIT.txt.
-https://github.com/captain-amygdala/pistorm
+components. The earlier PiStorm firmware for Pi 4 / CM4 is covered by
+licenses/PiStorm-MIT.txt. See https://github.com/captain-amygdala/pistorm
+
+PiStorm32-lite BCM2712 FPGA bitstream (Raspberry Pi 5 / CM5)
+  firmware_ps32_bcm2712.bin.gz, Copyright (c) 2025-2026 Claude Schwarz.
+  Proprietary Binary Firmware License. All rights reserved.
+  This file is excluded from MPL-2.0 and the PiStorm MIT licence.
+  See firmware/firmware_ps32_bcm2712.LICENSE.txt.
+  Source: https://github.com/michalsc/Emu68/tree/master/firmware/pistorm
 
 See licenses/qpu_notice.txt for Mesa and Random06457 credits. Drivers/GL/os4/libtess
 contains SGI GLU tessellation code with its own license notices. The ARM graphics
